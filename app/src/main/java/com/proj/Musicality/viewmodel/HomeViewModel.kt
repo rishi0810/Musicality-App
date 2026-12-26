@@ -1,21 +1,30 @@
 package com.proj.Musicality.viewmodel
 
 import android.app.Application
-import android.content.Context
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.proj.Musicality.data.local.ListeningHistoryRepository
+import com.proj.Musicality.api.VisitorManager
+import com.proj.Musicality.cache.AppCache
+import com.proj.Musicality.config.AppConfig
+import com.proj.Musicality.data.model.AlbumPage
 import com.proj.Musicality.data.model.HomeFeed
 import com.proj.Musicality.data.model.HomeItem
 import com.proj.Musicality.data.model.HomeSection
-import com.proj.Musicality.data.model.SectionLayout
+import com.proj.Musicality.data.model.MediaItem
+import com.proj.Musicality.data.model.PlaylistPage
+import com.proj.Musicality.data.model.toMediaItem
+import com.proj.Musicality.data.parser.AlbumParser
+import com.proj.Musicality.data.parser.PlaylistParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
@@ -23,15 +32,12 @@ import kotlinx.coroutines.withContext
 data class HomeUiState(
     val apiFeed: HomeFeed? = null,
     val personalizedSections: List<HomeSection> = emptyList(),
-    val reservedPersonalizedSlots: Int = 0,
     val isApiLoading: Boolean = true,
     val isPersonalizationLoading: Boolean = false,
     val errorMessage: String? = null
 )
 
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
-
-    private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _state = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
@@ -42,7 +48,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private var initialized = false
     private var apiFeed: HomeFeed? = null
     private var personalizedSections: List<HomeSection> = emptyList()
-    private var reservedPersonalizedSlots: Int = 0
     private var isApiLoading: Boolean = true
     private var isPersonalizationLoading: Boolean = false
 
@@ -51,27 +56,55 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         initialized = true
 
         val appContext = getApplication<Application>().applicationContext
-        val shouldRunFirstLaunchReload = shouldRunFirstLaunchReload()
         viewModelScope.launch(Dispatchers.IO) {
             val cached = HomePrefetchManager.loadCached(appContext)
             apiFeed = cached.apiFeed
             personalizedSections = cached.personalizedSections
-            reservedPersonalizedSlots = cached.reservedPersonalizedSlots
             isApiLoading = cached.apiFeed == null
             publishState(errorMessage = null)
 
-            if (cached.personalizedSections.isEmpty() || cached.snapshotKey.isNotBlank()) {
-                isPersonalizationLoading = cached.personalizedSections.isEmpty()
+            // Otherwise the app's startup prefetch prepares any newer feed for the next open.
+            if (cached.personalizedSections.isEmpty()) {
+                isPersonalizationLoading = true
                 publishState(errorMessage = null)
                 refreshPersonalizationAsync(force = false)
             }
 
             streamApiFeed(force = false)
-
-            if (shouldRunFirstLaunchReload) {
-                runFirstLaunchReload(appContext)
-            }
         }
+        viewModelScope.launch {
+            merge(
+                AppConfig.listeningHistoryPaused.drop(1).map { },
+                HomePrefetchManager.personalizationCleared
+            ).collect { refreshPersonalizationAsync(force = true) }
+        }
+    }
+
+    /** Songs of a playlist or album card; empty when they can't be loaded. */
+    suspend fun loadCardSongs(card: HomeItem.Card): List<MediaItem> = withContext(Dispatchers.IO) {
+        val browseId = card.id ?: return@withContext emptyList()
+        val songs = when (card.pageType) {
+            "MUSIC_PAGE_TYPE_PLAYLIST" ->
+                loadPage(browseId, PlaylistParser::extractPlaylistPage)
+                    ?.let { page: PlaylistPage -> page.tracks.map { it.toMediaItem() } }
+            "MUSIC_PAGE_TYPE_ALBUM" ->
+                loadPage(browseId, AlbumParser::extractAlbumPage)
+                    ?.let { page: AlbumPage -> page.tracks.map { it.toMediaItem(page) } }
+            else -> null
+        }
+        songs.orEmpty().filter { it.videoId.isNotBlank() }
+    }
+
+    private suspend inline fun <reified T : Any> loadPage(
+        browseId: String,
+        parse: (String) -> T?
+    ): T? {
+        (AppCache.browse.get(browseId) as? T)?.let { return it }
+        val json = VisitorManager.executeBrowseRequestWithRecovery(browseId)
+        return runCatching { parse(json) }
+            .onFailure { Log.w(TAG, "loadPage: could not parse $browseId", it) }
+            .getOrNull()
+            ?.also { AppCache.browse.put(browseId, it) }
     }
 
     suspend fun refresh() {
@@ -142,11 +175,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             // Avoid infinite personalization shimmer when generation fails or stalls.
             // If we already have sections, keep showing them.
             if (personalizedSections.isEmpty()) {
-                personalizedSections = buildLocalPersonalizationFallback(appContext)
-                reservedPersonalizedSlots = personalizedSections.size
                 Log.w(
                     TAG,
-                    "refreshPersonalization: fallback applied sections=${personalizedSections.size}, reason=${it::class.java.simpleName}"
+                    "refreshPersonalization: failed, showing the API feed only, reason=${it::class.java.simpleName}"
                 )
                 publishState(
                     errorMessage = _state.value.errorMessage
@@ -157,12 +188,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        personalizedSections = result.sections
-        reservedPersonalizedSlots = result.reservedSectionCount
+        personalizedSections = result
         isPersonalizationLoading = false
         Log.d(
             TAG,
-            "refreshPersonalization: success sections=${result.sections.size}, reserved=${result.reservedSectionCount}, titles=${result.sections.joinToString { it.title }}"
+            "refreshPersonalization: success sections=${result.size}, titles=${result.joinToString { it.title }}"
         )
         publishState(errorMessage = _state.value.errorMessage)
     }
@@ -171,67 +201,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = HomeUiState(
             apiFeed = apiFeed,
             personalizedSections = personalizedSections,
-            reservedPersonalizedSlots = reservedPersonalizedSlots,
             isApiLoading = isApiLoading,
             isPersonalizationLoading = isPersonalizationLoading,
             errorMessage = errorMessage
         )
     }
 
-    private suspend fun runFirstLaunchReload(appContext: Context) {
-        runCatching {
-            Log.d(TAG, "runFirstLaunchReload: forcing silent API refresh")
-            streamApiFeed(force = true)
-            markFirstLaunchReloadComplete()
-        }.onFailure { throwable ->
-            Log.w(TAG, "runFirstLaunchReload: failed", throwable)
-        }
-    }
-
-    private fun shouldRunFirstLaunchReload(): Boolean {
-        return !prefs.getBoolean(KEY_FIRST_LAUNCH_RELOAD_DONE, false)
-    }
-
-    private fun markFirstLaunchReloadComplete() {
-        prefs.edit().putBoolean(KEY_FIRST_LAUNCH_RELOAD_DONE, true).apply()
-    }
-
     companion object {
         private const val TAG = "HomeViewModel"
         private const val PERSONALIZATION_LOAD_TIMEOUT_MS = 20_000L
-        private const val PREFS_NAME = "home_prefs"
-        private const val KEY_FIRST_LAUNCH_RELOAD_DONE = "first_launch_reload_done"
-    }
-
-    private suspend fun buildLocalPersonalizationFallback(
-        appContext: android.content.Context
-    ): List<HomeSection> {
-        val snapshot = ListeningHistoryRepository
-            .getInstance(appContext)
-            .getSnapshot()
-        if (snapshot.distinctSongCount != 1) {
-            return emptyList()
-        }
-        val seed = snapshot.recentlyPlayed.firstOrNull() ?: return emptyList()
-        val continuePlaying = HomeItem.Song(
-            videoId = seed.videoId,
-            playlistId = null,
-            title = seed.title,
-            artistName = seed.artistName,
-            artistId = seed.artistId,
-            albumName = null,
-            albumId = null,
-            plays = null,
-            thumbnailUrl = seed.thumbnailUrl,
-            musicVideoType = "MUSIC_VIDEO_TYPE_ATV"
-        )
-        return listOf(
-            HomeSection(
-                title = "Continue Playing",
-                items = listOf(continuePlaying),
-                moreEndpoint = null,
-                layoutHint = SectionLayout.HERO_CARD
-            )
-        )
     }
 }

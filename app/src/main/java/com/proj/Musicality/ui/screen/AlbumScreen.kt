@@ -1,8 +1,6 @@
 package com.proj.Musicality.ui.screen
 
-import android.content.Intent
 import android.util.Log
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.foundation.BorderStroke
@@ -15,26 +13,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.*
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,14 +30,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
 import com.proj.Musicality.data.local.LibraryRepository
-import com.proj.Musicality.data.local.MediaDownloadState
-import com.proj.Musicality.data.local.MediaLibraryState
 import com.proj.Musicality.data.model.*
 import com.proj.Musicality.navigation.Route
 import com.proj.Musicality.ui.components.*
-import com.proj.Musicality.ui.theme.AppShapes
 import com.proj.Musicality.ui.theme.AppTypography
 import com.proj.Musicality.ui.theme.GradientTheme
 import com.proj.Musicality.ui.theme.LocalSharedTransitionScope
@@ -59,17 +43,11 @@ import com.proj.Musicality.util.toCompactSongTitle
 import com.proj.Musicality.util.upscaleThumbnail
 import com.proj.Musicality.viewmodel.AlbumViewModel
 import com.proj.Musicality.viewmodel.AlbumViewModelFactory
+import com.proj.Musicality.ui.components.SongActionsSheet
+import com.proj.Musicality.ui.components.SongMenu
 import kotlinx.coroutines.launch
 
 private const val TAG = "AlbumScreen"
-
-private data class AlbumTrackMenuModel(
-    val title: String,
-    val mediaItem: MediaItem,
-    val shareUrl: String?,
-    val artistName: String,
-    val artistId: String?
-)
 
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -119,7 +97,7 @@ fun AlbumScreen(
         allowNetworkFetch = !hasReusableSeedThumb
     )
     val scope = rememberCoroutineScope()
-    var selectedTrackMenu by remember { mutableStateOf<AlbumTrackMenuModel?>(null) }
+    var selectedTrackMenu by remember { mutableStateOf<SongMenu?>(null) }
 
     GradientTheme {
     Box(
@@ -425,15 +403,7 @@ fun AlbumScreen(
                         HapticIconButton(
                             onClick = {
                                 val mediaItem = track.toMediaItem(album)
-                                selectedTrackMenu = AlbumTrackMenuModel(
-                                    title = track.title,
-                                    mediaItem = mediaItem,
-                                    shareUrl = track.videoId?.takeIf { it.isNotBlank() }?.let {
-                                        "https://music.youtube.com/watch?v=$it"
-                                    },
-                                    artistName = album.artist.name,
-                                    artistId = album.artist.id
-                                )
+                                selectedTrackMenu = SongMenu(mediaItem)
                             }
                         ) {
                             Icon(
@@ -453,272 +423,11 @@ fun AlbumScreen(
     } // Box
     } // GradientTheme
 
-    selectedTrackMenu?.let { menu ->
-        val mediaState by remember(menu.mediaItem.videoId) {
-            repository.observeMediaState(menu.mediaItem.videoId)
-        }.collectAsStateWithLifecycle(initialValue = MediaLibraryState())
-        AlbumTrackActionsSheet(
-            model = menu,
-            isLiked = mediaState.isLiked,
-            downloadState = downloadStates[menu.mediaItem.videoId],
-            onDismiss = { selectedTrackMenu = null },
-            onToggleLike = {
-                scope.launch { repository.toggleLike(menu.mediaItem) }
-                selectedTrackMenu = null
-            },
-            onPlayNext = {
-                onPlayNext(menu.mediaItem)
-                selectedTrackMenu = null
-            },
-            onAddToQueue = {
-                onAddToQueue(menu.mediaItem)
-                selectedTrackMenu = null
-            },
-            onViewArtist = {
-                val artistId = menu.artistId ?: return@AlbumTrackActionsSheet
-                onArtistTap(menu.artistName, artistId, null)
-                selectedTrackMenu = null
-            },
-            onShare = {
-                val shareUrl = menu.shareUrl ?: return@AlbumTrackActionsSheet
-                val shareText = buildString {
-                    append(menu.title)
-                    append("\n")
-                    append(shareUrl)
-                }
-                runCatching {
-                    context.startActivity(
-                        Intent.createChooser(
-                            Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, menu.title)
-                                putExtra(Intent.EXTRA_TEXT, shareText)
-                            },
-                            "Share"
-                        )
-                    )
-                }
-                selectedTrackMenu = null
-            },
-            onDownload = {
-                scope.launch {
-                    val result = repository.download(menu.mediaItem)
-                    Toast.makeText(
-                        context,
-                        if (result.isSuccess) "Downloaded: ${menu.title}" else "Download failed: ${menu.title}",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    selectedTrackMenu = null
-                }
-            }
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AlbumTrackActionsSheet(
-    model: AlbumTrackMenuModel,
-    isLiked: Boolean,
-    downloadState: MediaDownloadState?,
-    onDismiss: () -> Unit,
-    onToggleLike: () -> Unit,
-    onPlayNext: () -> Unit,
-    onAddToQueue: () -> Unit,
-    onViewArtist: () -> Unit,
-    onShare: () -> Unit,
-    onDownload: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val hasVideoId = model.mediaItem.videoId.isNotBlank()
-    var showMoreInfo by remember(model.mediaItem.videoId, model.title) { mutableStateOf(false) }
-    val infoLines = remember(model) {
-        listOfNotNull(
-            "Title: ${model.title}",
-            model.artistName.takeIf { it.isNotBlank() }?.let { "Artist: $it" },
-            model.mediaItem.albumName?.takeIf { it.isNotBlank() }?.let { "Album: $it" },
-            model.mediaItem.durationText?.takeIf { it.isNotBlank() }?.let { "Duration: $it" },
-            model.mediaItem.videoId.takeIf { it.isNotBlank() }?.let { "Video ID: $it" }
-        )
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = AppShapes.bottomSheet(),
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        Column(modifier = Modifier.padding(bottom = 16.dp)) {
-            val headerThumbUrl = upscaleThumbnail(model.mediaItem.thumbnailUrl)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AsyncImage(
-                    model = headerThumbUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(60.dp)
-                        .clip(AppShapes.thumbnailLarge())
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                )
-                Spacer(Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = model.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val subtitle = listOfNotNull(
-                        model.artistName.takeIf { it.isNotBlank() },
-                        model.mediaItem.albumName?.takeIf { it.isNotBlank() }
-                    ).joinToString(" • ")
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-            HorizontalDivider()
-
-            if (hasVideoId) {
-                AlbumActionItem(
-                    label = if (isLiked) "Remove from liked songs" else "Add to liked songs",
-                    icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    supportingText = if (isLiked) "Take it out of your Liked songs" else "Save this track in Liked",
-                    onClick = onToggleLike
-                )
-                AlbumActionItem(
-                    label = "Play next",
-                    icon = Icons.Rounded.PlayArrow,
-                    supportingText = "Play right after the current song",
-                    onClick = onPlayNext
-                )
-                AlbumActionItem(
-                    label = "Add to Queue",
-                    icon = Icons.Rounded.Add,
-                    supportingText = "Append to the end of your queue",
-                    onClick = onAddToQueue
-                )
-            }
-            if (model.artistId != null) {
-                val artistAvatarUrl = upscaleThumbnail(model.mediaItem.thumbnailUrl)
-                AlbumActionItem(
-                    label = "View Artist",
-                    icon = Icons.Rounded.Person,
-                    supportingText = "More from ${model.artistName}",
-                    leadingImageUrl = artistAvatarUrl,
-                    onClick = onViewArtist
-                )
-            }
-            if (model.shareUrl != null) {
-                AlbumActionItem(
-                    label = "Share",
-                    icon = Icons.Rounded.Share,
-                    supportingText = "Send a link to this song",
-                    onClick = onShare
-                )
-            }
-            if (hasVideoId) {
-                AlbumActionItem(
-                    label = when {
-                        downloadState?.isDownloading == true -> "Downloading ${(downloadState.progress * 100).toInt()}%"
-                        downloadState?.isDownloaded == true -> "Downloaded"
-                        else -> "Download"
-                    },
-                    icon = Icons.Rounded.Download,
-                    supportingText = when {
-                        downloadState?.isDownloading == true -> "${(downloadState.progress * 100).toInt()}% complete"
-                        downloadState?.isDownloaded == true -> "Saved for offline"
-                        else -> "Listen without a connection"
-                    },
-                    onClick = onDownload,
-                    enabled = downloadState?.isDownloading != true
-                )
-            }
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-            ListItem(
-                headlineContent = { Text(text = "More Info") },
-                trailingContent = {
-                    Icon(
-                        imageVector = if (showMoreInfo) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (showMoreInfo) "Collapse more info" else "Expand more info"
-                    )
-                },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                modifier = Modifier.clickable { showMoreInfo = !showMoreInfo }
-            )
-
-            if (showMoreInfo && infoLines.isNotEmpty()) {
-                infoLines.forEach { line ->
-                    Text(
-                        text = line,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AlbumActionItem(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-    supportingText: String? = null,
-    leadingImageUrl: String? = null
-) {
-    val alpha = if (enabled) 1f else 0.5f
-    ListItem(
-        headlineContent = {
-            Text(
-                text = label,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)
-            )
-        },
-        supportingContent = supportingText?.let {
-            {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)
-                )
-            }
-        },
-        leadingContent = {
-            if (!leadingImageUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = leadingImageUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                )
-            } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)
-                )
-            }
-        },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier.hapticClickable(enabled = enabled, onClick = onClick)
+    SongActionsSheet(
+        menu = selectedTrackMenu,
+        onDismiss = { selectedTrackMenu = null },
+        onPlayNext = onPlayNext,
+        onAddToQueue = onAddToQueue,
+        onViewArtist = { onArtistTap(it.artistName, it.artistId.orEmpty(), null) }
     )
 }

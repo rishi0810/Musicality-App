@@ -19,7 +19,6 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -27,6 +26,22 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.Crossfade
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clipToBounds
+import android.os.Build
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.ripple
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -101,7 +116,6 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -234,8 +248,18 @@ import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 import kotlin.math.max
 import kotlin.math.min
+import com.proj.Musicality.ui.components.glass
+import com.proj.Musicality.ui.theme.readableContentColor
+import androidx.compose.ui.draw.alpha
 import kotlin.math.abs
 
+private const val LYRICS_BACKDROP_DECODE_PX = 160
+private const val LYRICS_BACKDROP_DIM = 0.62f
+private val LyricsBackdropBlurRadius = 40.dp
+private val LyricsPillBlurRadius = 16.dp
+// Bottom list padding so the last line can scroll clear of the floating pill.
+private val LyricsPillClearance = 176.dp
+private val LyricsPillBottomGap = 56.dp
 private const val TAG = "PlayerSheet"
 private const val CROSSFADE_UI_LEAD_MS = 10_000L
 private const val DEFAULT_MINI_SWIPE_SENSITIVITY = 0.73f
@@ -246,7 +270,7 @@ private const val LINE_LOOKAHEAD_MS = 100L
 // TEMP: measured ~1700 ms lyrics lag on the Pixel emulator; testing whether a fixed offset fixes it.
 private const val LYRICS_SYNC_OFFSET_MS = 10L
 // Where the eye naturally rests in the lyrics viewport; the active line is pinned here.
-private const val ACTIVE_LYRIC_ANCHOR_FRACTION = 0.4f
+private const val ACTIVE_LYRIC_ANCHOR_FRACTION = 0.3f
 private const val PlayerHeroHeightFraction = 0.47f
 private val PlayerHorizontalPadding = 20.dp
 private val PlayerHeroMinHeight = 360.dp
@@ -310,6 +334,8 @@ fun PlayerSheet(
     onSkipToIndex: (Int) -> Unit,
     onArtistTap: (String, String, String?) -> Unit,
     onAlbumTap: (String, String, String?) -> Unit,
+    onPlayNext: (MediaItem) -> Unit,
+    onAddToQueue: (MediaItem) -> Unit,
     onPlaylistTap: (String, String, String?, String?) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
     onMoveInQueue: (Int, Int) -> Unit,
@@ -353,6 +379,12 @@ fun PlayerSheet(
     // still sees a consistent value.
     val mediaPalette = LocalPlaybackBackdropPalette.current
         ?: remember(surface) { defaultMediaBackdropPalette(surface) }
+    // The expanded player blends the artwork into its lightest swatch; the collapsed
+    // player uses the same color so both read as one surface.
+    val heroBlendColor = remember(mediaPalette.top, mediaPalette.middle, mediaPalette.bottom) {
+        maxOf(mediaPalette.top, mediaPalette.middle, mediaPalette.bottom, compareBy { it.luminance() })
+    }
+    val compactBarColor = lerp(mediaPalette.bottom, Color.Black, 0.18f)
     val playerScrollState = rememberScrollState()
     val density = LocalDensity.current
     val miniPositionMs by positionMsFlow.collectAsStateWithLifecycle()
@@ -470,7 +502,7 @@ fun PlayerSheet(
             0f
         }
         val sheetBackground = if (gradientEnabled) {
-            lerp(mediaPalette.bottom, Color.Black, scrollFade)
+            lerp(heroBlendColor, Color.Black, scrollFade)
         } else {
             surface
         }
@@ -493,11 +525,6 @@ fun PlayerSheet(
                 val heroHeight = (maxHeight * PlayerHeroHeightFraction)
                     .coerceIn(PlayerHeroMinHeight, PlayerHeroMaxHeight)
                 val plainArtSide = (maxWidth * 0.78f).coerceAtMost(heroHeight)
-                val gradientSwatchesByLightness = remember(mediaPalette.top, mediaPalette.middle, mediaPalette.bottom) {
-                    listOf(mediaPalette.top, mediaPalette.middle, mediaPalette.bottom)
-                        .sortedByDescending { it.luminance() }
-                }
-                val heroBlendColor = gradientSwatchesByLightness[0]
                 val heroGradientStops = remember(heroBlendColor) {
                     arrayOf(
                         0f to Color.Transparent,
@@ -738,9 +765,6 @@ fun PlayerSheet(
                                             },
                                             label = "Like",
                                             isActive = mediaLibraryState.isLiked,
-                                            isSuccess = false,
-                                            activeColor = playbackAccent,
-                                            onActiveColor = mediaPalette.onAccent,
                                             controlColor = playerControlColor,
                                             onClick = {
                                                 coroutineScope.launch { libraryRepository.toggleLike(item) }
@@ -753,9 +777,6 @@ fun PlayerSheet(
                                             icon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
                                             label = "Add",
                                             isActive = false,
-                                            isSuccess = false,
-                                            activeColor = playbackAccent,
-                                            onActiveColor = mediaPalette.onAccent,
                                             controlColor = playerControlColor,
                                             onClick = { albumAddItem = item }
                                         )
@@ -773,9 +794,6 @@ fun PlayerSheet(
                                             },
                                             label = "Queue",
                                             isActive = false,
-                                            isSuccess = false,
-                                            activeColor = playbackAccent,
-                                            onActiveColor = mediaPalette.onAccent,
                                             controlColor = playerControlColor,
                                             onClick = {
                                                 showQueueSheet = true
@@ -793,14 +811,9 @@ fun PlayerSheet(
                                                 )
                                             },
                                             label = "Lyrics",
-                                            isActive = isLyricsOpen,
-                                            isSuccess = false,
-                                            activeColor = playbackAccent,
-                                            onActiveColor = mediaPalette.onAccent,
+                                            isActive = false,
                                             controlColor = playerControlColor,
-                                            onClick = {
-                                                if (isLyricsOpen) closeLyrics() else openLyrics()
-                                            }
+                                            onClick = { openLyrics() }
                                         )
                                     }
                                     // Share pill
@@ -815,9 +828,6 @@ fun PlayerSheet(
                                             },
                                             label = "Share",
                                             isActive = false,
-                                            isSuccess = false,
-                                            activeColor = playbackAccent,
-                                            onActiveColor = mediaPalette.onAccent,
                                             controlColor = playerControlColor,
                                             onClick = {
                                                 val shareUrl = "https://music.youtube.com/watch?v=${item.videoId}"
@@ -859,9 +869,6 @@ fun PlayerSheet(
                                             else if (mediaLibraryState.isDownloaded) "Downloaded"
                                             else "Download",
                                             isActive = false,
-                                            isSuccess = mediaLibraryState.isDownloaded,
-                                            activeColor = playbackAccent,
-                                            onActiveColor = mediaPalette.onAccent,
                                             controlColor = playerControlColor,
                                             onClick = {
                                                 if (!mediaLibraryState.isDownloaded) {
@@ -889,12 +896,10 @@ fun PlayerSheet(
                                             },
                                             label = "Crossfade",
                                             isActive = effectiveCrossfadePill,
-                                            isSuccess = false,
-                                            activeColor = playbackAccent,
-                                            onActiveColor = mediaPalette.onAccent,
-                                            controlColor = if (crossfadeDisabledByLongFormPill) playerControlColor.copy(alpha = 0.38f) else playerControlColor,
+                                            controlColor = playerControlColor,
+                                            enabled = !crossfadeDisabledByLongFormPill,
                                             onClick = {
-                                                if (!crossfadeDisabledByLongFormPill) onToggleCrossfade()
+                                                onToggleCrossfade()
                                             }
                                         )
                                     }
@@ -1037,6 +1042,8 @@ fun PlayerSheet(
                                 onArtistTap = onArtistTap,
                                 onAlbumTap = onAlbumTap,
                                 onPlaylistTap = onPlaylistTap,
+                                onPlayNext = onPlayNext,
+                                onAddToQueue = onAddToQueue,
                                 onDismiss = {},
                                 nestedScrollConnection = null,
                                 modifier = Modifier
@@ -1070,6 +1077,8 @@ fun PlayerSheet(
                 onMoveInQueue = onMoveInQueue,
                 onArtistTap = onArtistTap,
                 onAlbumTap = onAlbumTap,
+                onPlayNext = onPlayNext,
+                onAddToQueue = onAddToQueue,
                 crossfadeEnabled = crossfadeEnabled,
                 containerColor = mediaPalette.bottom
             )
@@ -1138,80 +1147,20 @@ fun PlayerSheet(
 
         if (miniPlayerAlpha > 0.001f) {
             val miniProgress = playbackProgress(miniPositionMs, state.durationMs)
-            Box(
+            CompactPlayerBar(
+                title = item.title,
+                artistName = item.artistName,
+                artworkUrl = artworkUrl,
+                isPlaying = state.isPlaying,
+                progress = miniProgress,
+                containerColor = compactBarColor,
+                accentColor = playbackAccent,
+                onPlayPause = onPlayPause,
                 modifier = Modifier
-                    .fillMaxWidth()
                     .align(Alignment.TopCenter)
                     .graphicsLayer { alpha = miniPlayerAlpha }
                     .zIndex(4f)
-                    .background(lerp(mediaPalette.bottom, Color.Black, 0.18f))
-                    .statusBarsPadding()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(66.dp)
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AsyncImage(
-                            model = artworkUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = item.artistName,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.72f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        HapticIconButton(
-                            onClick = onPlayPause,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (state.isPlaying) "Pause" else "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .background(Color.White.copy(alpha = 0.18f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(miniProgress)
-                            .fillMaxHeight()
-                            .background(playbackAccent)
-                    )
-                }
-            }
+            )
         }
 
         // ── Options bottom sheet ──
@@ -1519,15 +1468,11 @@ fun PlayerSheet(
         }
 
         // ── Mini player with horizontal swipe ──
-        // Use `bottom` so the mini bar matches the other solid surfaces in the
-        // playback UI (lyrics screen, queue sheet, floating controls) rather than
-        // matching the top of the expanded gradient. The mini bar fades out by
-        // ~25% expand progress (see miniContentAlpha), so any momentary mismatch
-        // with the gradient's top edge during the transition is masked by the
-        // crossfade.
-        val miniContainerColor = mediaPalette.bottom
-        val miniTitleColor = mediaPalette.title
-        val miniSubtitleColor = mediaPalette.body
+        // Same background and text colors as the expanded player, in both gradient
+        // and plain mode.
+        val miniContainerColor = if (gradientEnabled) heroBlendColor else surface
+        val miniTitleColor = onSurface
+        val miniSubtitleColor = onSurfaceVariant
         MiniPlayerBar(
             positionMsFlow = positionMsFlow,
             durationMs = state.durationMs,
@@ -1558,6 +1503,7 @@ fun PlayerSheet(
             visible = isLyricsOpen,
             onDismiss = ::closeLyricsScreen,
             containerColor = mediaPalette.bottom,
+            // While sharing, vertical drags select lyric lines instead.
             swipeEnabled = !lyricsShareMode
         ) { nestedScrollConnection ->
                 LyricsPanel(
@@ -1566,7 +1512,6 @@ fun PlayerSheet(
                     lyricsProviderStatesFlow = lyricsProviderStatesFlow,
                     durationMs = state.durationMs,
                     isPlaying = state.isPlaying,
-                    onClose = ::closeLyricsScreen,
                     shareItem = item,
                     shareArtworkUrl = artworkUrl,
                     shareUrl = "https://music.youtube.com/watch?v=${item.videoId}",
@@ -1581,22 +1526,17 @@ fun PlayerSheet(
                         }
                     },
                     onSeek = onSeek,
-                    onSkipPrev = onSkipPrev,
-                    onSkipNext = onSkipNext,
                     onPlayPause = onPlayPause,
                     onLoadAllProviders = { onLyricsLoadAllProviders(item) },
                     onSwitchProvider = onLyricsSwitchProvider,
                     translationStateFlow = lyricsTranslationFlow,
                     onToggleTranslation = { onLyricsToggleTranslation(item) },
-                    backgroundColor = mediaPalette.bottom,
                     playbackAccent = playbackAccent,
-                    playbackButton = playbackAccent,
+                    topBarColor = compactBarColor,
                     songPaletteBackground = mediaPalette.bottom,
                     songPaletteTextColor = mediaPalette.accent,
-                    onProgressBarInteractingChange = onProgressBarInteractingChange,
                     nestedScrollConnection = nestedScrollConnection,
-                    modifier = Modifier
-                        .fillMaxSize()
+                    modifier = Modifier.fillMaxSize()
                 )
         }
     }
@@ -1781,63 +1721,41 @@ private fun PlayerOverlayBottomSheet(
     }
 }
 
-// ── Option pill with three visual states: active, success, normal ──
+/** Glass option pill; filled with [controlColor] while [isActive]. */
 @Composable
 private fun PlayerOptionPill(
     icon: @Composable () -> Unit,
     label: String,
     isActive: Boolean,
-    isSuccess: Boolean,
-    activeColor: Color,
-    onActiveColor: Color,
     controlColor: Color,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     val haptic = LocalHapticFeedback.current
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            isActive -> activeColor
-            isSuccess -> activeColor.copy(alpha = 0.18f)
-            else -> controlColor.copy(alpha = 0.10f)
-        },
+    val interactionSource = remember { MutableInteractionSource() }
+    val selection by animateFloatAsState(
+        targetValue = if (isActive) 1f else 0f,
         animationSpec = tween(220),
-        label = "pill-bg"
+        label = "pill-selection"
     )
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            isActive -> onActiveColor
-            isSuccess -> activeColor
-            else -> controlColor
-        },
-        animationSpec = tween(220),
-        label = "pill-content"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            isActive -> Color.Transparent
-            isSuccess -> activeColor.copy(alpha = 0.45f)
-            else -> controlColor.copy(alpha = 0.28f)
-        },
-        animationSpec = tween(220),
-        label = "pill-border"
-    )
+    val contentColor = lerp(controlColor, readableContentColor(controlColor), selection)
 
     Row(
         modifier = modifier
-            .height(32.dp)
-            .clip(RoundedCornerShape(50))
-            .background(bgColor)
-            .border(width = 1.dp, color = borderColor, shape = RoundedCornerShape(50))
-            .pressScale(remember { MutableInteractionSource() })
+            .height(34.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .pressScale(interactionSource)
+            .glass(RoundedCornerShape(50), tint = controlColor, selection = selection)
             .clickable(
+                enabled = enabled,
                 indication = null,
-                interactionSource = remember { MutableInteractionSource() }
+                interactionSource = interactionSource
             ) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 onClick()
             }
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -2200,6 +2118,8 @@ private fun QueueActionSheetHost(
     onMoveInQueue: (Int, Int) -> Unit,
     onArtistTap: (String, String, String?) -> Unit,
     onAlbumTap: (String, String, String?) -> Unit,
+    onPlayNext: (MediaItem) -> Unit,
+    onAddToQueue: (MediaItem) -> Unit,
     crossfadeEnabled: Boolean = false,
     containerColor: Color
 ) {
@@ -2213,6 +2133,8 @@ private fun QueueActionSheetHost(
         onMoveInQueue = onMoveInQueue,
         onArtistTap = onArtistTap,
         onAlbumTap = onAlbumTap,
+        onPlayNext = onPlayNext,
+        onAddToQueue = onAddToQueue,
         crossfadeEnabled = crossfadeEnabled,
         containerColor = containerColor,
         crossfadeLockActive = showCrossfadeCue(
@@ -2473,6 +2395,8 @@ private fun QueueActionSheet(
     onMoveInQueue: (Int, Int) -> Unit,
     onArtistTap: (String, String, String?) -> Unit,
     onAlbumTap: (String, String, String?) -> Unit,
+    onPlayNext: (MediaItem) -> Unit,
+    onAddToQueue: (MediaItem) -> Unit,
     crossfadeEnabled: Boolean = false,
     crossfadeLockActive: Boolean = false,
     containerColor: Color
@@ -2502,6 +2426,8 @@ private fun QueueActionSheet(
                 onMoveInQueue = onMoveInQueue,
                 onArtistTap = onArtistTap,
                 onAlbumTap = onAlbumTap,
+                onPlayNext = onPlayNext,
+                onAddToQueue = onAddToQueue,
                 onQueueActionConsumed = onDismiss,
                 crossfadeEnabled = crossfadeEnabled,
                 crossfadeLockActive = crossfadeLockActive,
@@ -2911,6 +2837,33 @@ private fun CrossfadeCountdownCue(
     }
 }
 
+/**
+ * Blurred song artwork, center-cropped to fill the lyrics sheet, dimmed so the white
+ * lyrics stay readable on any cover. The artwork is decoded small: the blur hides the
+ * lost detail, and on API 30 (no [Modifier.blur] support) the upscale itself softens it.
+ */
+@Composable
+private fun LyricsArtworkBackdrop(artworkUrl: String?) {
+    val context = LocalContext.current
+    Crossfade(
+        targetState = artworkUrl,
+        animationSpec = tween(400),
+        label = "lyrics-backdrop",
+        modifier = Modifier.fillMaxSize().clipToBounds()
+    ) { url ->
+        AsyncImage(
+            model = remember(url) {
+                ImageRequest.Builder(context).data(url).size(LYRICS_BACKDROP_DECODE_PX).build()
+            },
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.Center,
+            modifier = Modifier.fillMaxSize().blur(LyricsBackdropBlurRadius)
+        )
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = LYRICS_BACKDROP_DIM)))
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun LyricsPanel(
@@ -2919,27 +2872,22 @@ private fun LyricsPanel(
     lyricsProviderStatesFlow: StateFlow<Map<String, ProviderLoadState>>,
     durationMs: Long,
     isPlaying: Boolean,
-    onClose: () -> Unit,
     shareItem: MediaItem,
     shareArtworkUrl: String?,
     shareUrl: String,
     shareMode: Boolean,
     onShareModeChange: (Boolean) -> Unit,
     onSeek: (Long) -> Unit,
-    onSkipPrev: () -> Unit,
-    onSkipNext: () -> Unit,
     onPlayPause: () -> Unit,
     onLoadAllProviders: () -> Unit,
     onSwitchProvider: (String) -> Unit,
     translationStateFlow: StateFlow<LyricsTranslationState>,
     onToggleTranslation: () -> Unit,
-    onProgressBarInteractingChange: (Boolean) -> Unit,
-    backgroundColor: Color,
     playbackAccent: Color,
-    playbackButton: Color,
+    topBarColor: Color,
     songPaletteBackground: Color,
     songPaletteTextColor: Color,
-    nestedScrollConnection: NestedScrollConnection? = null,
+    nestedScrollConnection: NestedScrollConnection,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -2967,7 +2915,6 @@ private fun LyricsPanel(
     }
     val syncPositionMs = syncPositionState.value
     val lyricsState by lyricsStateFlow.collectAsStateWithLifecycle()
-    val playbackProgress = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f
     val listState = rememberLazyListState()
 
     val loadedLines = (lyricsState as? LyricsState.Loaded)?.lines
@@ -3082,85 +3029,78 @@ private fun LyricsPanel(
     val shownTranslation = (translationState as? LyricsTranslationState.Shown)
         ?.takeIf { activeProvider == YouTubeMusicLyrics.PROVIDER_NAME }
 
-    Column(
-        modifier = modifier
+    // Everything behind the floating pill is recorded into this layer so the pill can
+    // draw a blurred copy of it (frosted glass).
+    val contentLayer = rememberGraphicsLayer()
+    var contentCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
             .fillMaxSize()
-            .background(backgroundColor)
+            .onGloballyPositioned { contentCoordinates = it }
+            .drawWithContent {
+                contentLayer.record { this@drawWithContent.drawContent() }
+                drawLayer(contentLayer)
+            }
     ) {
-        // ── Header ──
-        // Share mode keeps the original centered "Drag to select" layout. The default
-        // mode now uses a Row with "Lyrics" anchored left and the provider switcher
-        // anchored right, with a centered drag handle bar above for visual hint.
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-        ) {
+    LyricsArtworkBackdrop(artworkUrl = shareArtworkUrl)
+    Column(modifier = Modifier.fillMaxSize()) {
+        // ── Header: selection status while sharing, otherwise the now-playing bar ──
+        if (shareMode) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .width(42.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(100))
-                    .background(Color.White.copy(alpha = 0.42f))
-            )
-            Spacer(Modifier.height(10.dp))
-            if (shareMode) {
-                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    HapticIconButton(
-                        onClick = { onShareModeChange(false) },
-                        modifier = Modifier.align(Alignment.CenterStart)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Close,
-                            contentDescription = "Cancel selection",
-                            tint = Color.White,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                    Text(
-                        text = "Drag to select · ${selectedLyrics.size}/$MAX_LYRICS_SHARE_LINES",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                HapticIconButton(
+                    onClick = { onShareModeChange(false) },
+                    modifier = Modifier.align(Alignment.CenterStart)
+                ) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Cancel selection",
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Lyrics",
-                        color = Color.White,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold
+                Text(
+                    text = "Drag to select · ${selectedLyrics.size}/$MAX_LYRICS_SHARE_LINES",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            CompactPlayerBar(
+                title = shareItem.title,
+                artistName = shareItem.artistName,
+                artworkUrl = shareArtworkUrl,
+                isPlaying = isPlaying,
+                progress = playbackProgress(positionMs, durationMs),
+                containerColor = topBarColor,
+                accentColor = playbackAccent,
+                onPlayPause = onPlayPause
+            ) {
+                if (translationState !is LyricsTranslationState.Unavailable) {
+                    LyricsTranslateButton(
+                        active = shownTranslation != null,
+                        loading = translationState is LyricsTranslationState.Loading,
+                        accentColor = playbackAccent,
+                        onClick = onToggleTranslation
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (translationState !is LyricsTranslationState.Unavailable) {
-                            LyricsTranslateButton(
-                                active = shownTranslation != null,
-                                loading = translationState is LyricsTranslationState.Loading,
-                                accentColor = playbackAccent,
-                                onClick = onToggleTranslation
-                            )
-                        }
-                        if (providerStates.isNotEmpty()) {
-                            LyricsProviderDropdown(
-                                providers = providerStates,
-                                activeProvider = activeProvider,
-                                accentColor = playbackAccent,
-                                onMenuOpen = onLoadAllProviders,
-                                onSelect = onSwitchProvider
-                            )
-                        }
-                    }
+                }
+                if (providerStates.isNotEmpty()) {
+                    LyricsProviderDropdown(
+                        providers = providerStates,
+                        activeProvider = activeProvider,
+                        accentColor = playbackAccent,
+                        onMenuOpen = onLoadAllProviders,
+                        onSelect = onSwitchProvider
+                    )
                 }
             }
         }
@@ -3284,13 +3224,7 @@ private fun LyricsPanel(
                         modifier = Modifier
                             .fillMaxSize()
                             .onSizeChanged { lyricsViewportHeightPx = it.height }
-                            .then(
-                                if (nestedScrollConnection != null) {
-                                    Modifier.nestedScroll(nestedScrollConnection)
-                                } else {
-                                    Modifier
-                                }
-                            )
+                            .nestedScroll(nestedScrollConnection)
                             .then(shareSelectionModifier),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(
                             start = if (shareMode) 18.dp else 24.dp,
@@ -3303,8 +3237,8 @@ private fun LyricsPanel(
                                 shareMode -> 12.dp
                                 pinActiveLine -> with(density) {
                                     (lyricsViewportHeightPx - activeLineAnchorPx).toDp()
-                                }.coerceAtLeast(72.dp)
-                                else -> 72.dp
+                                }.coerceAtLeast(LyricsPillClearance)
+                                else -> LyricsPillClearance
                             }
                         ),
                         verticalArrangement = Arrangement.spacedBy(if (shareMode) 2.dp else 10.dp)
@@ -3499,197 +3433,44 @@ private fun LyricsPanel(
             }
         }
 
-        // ── Footer: share controls or playback controls ──
-        AnimatedContent(
-            targetState = shareMode,
-            transitionSpec = {
-                (fadeIn(animationSpec = tween(180)) togetherWith
-                    fadeOut(animationSpec = tween(120)))
-            },
-            label = "lyricsFooter"
-        ) { inShareMode ->
-            if (inShareMode) {
-                LyricsShareContinueBar(
-                    selectedCount = selectedLyrics.size,
-                    maxCount = MAX_LYRICS_SHARE_LINES,
-                    accentColor = playbackAccent,
-                    onClear = {
-                        selectedIndices = emptySet()
-                        dragAnchorIndex = null
-                    },
-                    onContinue = { showCustomizeSheet = true }
-                )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(backgroundColor)
-                        .padding(horizontal = 20.dp)
-                        .padding(bottom = 44.dp, top = 8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp)
-                            .padding(top = 12.dp, bottom = 18.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            modifier = Modifier
-                                .size(42.dp),
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.1f),
-                            tonalElevation = 0.dp
-                        ) {
-                            HapticIconButton(
-                                onClick = { onShareModeChange(true) },
-                                enabled = canEnterShareMode,
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.share_24px),
-                                    contentDescription = "Share lyrics card",
-                                    tint = if (canEnterShareMode) {
-                                        Color.White
-                                    } else {
-                                        Color.White.copy(alpha = 0.4f)
-                                    },
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = {
-                                userScrolled = false
-                                if (pinActiveLine) {
-                                    coroutineScope.launch {
-                                        listState.pinLineAtAnchor(currentLineIndex, activeLineAnchorPx, animate = true)
-                                    }
-                                }
-                            },
-                            shape = RoundedCornerShape(50),
-                            color = Color.White.copy(alpha = 0.1f),
-                            tonalElevation = 0.dp
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Sync",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White
-                                )
-                            }
-                        }
-                        Surface(
-                            modifier = Modifier
-                                .size(42.dp),
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.1f),
-                            tonalElevation = 0.dp
-                        ) {
-                            HapticIconButton(onClick = onClose, modifier = Modifier.fillMaxSize()) {
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "Close lyrics",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
+        if (shareMode) {
+            LyricsShareContinueBar(
+                selectedCount = selectedLyrics.size,
+                maxCount = MAX_LYRICS_SHARE_LINES,
+                accentColor = playbackAccent,
+                onClear = {
+                    selectedIndices = emptySet()
+                    dragAnchorIndex = null
+                },
+                onContinue = { showCustomizeSheet = true }
+            )
+        }
+    }
+    }
+
+        if (!shareMode) {
+            LyricsActionPill(
+                contentLayer = contentLayer,
+                contentCoordinates = { contentCoordinates },
+                // Read while drawing, so the blurred copy follows playback and scrolling.
+                redrawKey = {
+                    syncPositionState.value + listState.firstVisibleItemIndex + listState.firstVisibleItemScrollOffset
+                },
+                shareEnabled = canEnterShareMode,
+                syncEnabled = pinActiveLine,
+                onShare = { onShareModeChange(true) },
+                onSync = {
+                    userScrolled = false
+                    coroutineScope.launch {
+                        listState.pinLineAtAnchor(currentLineIndex, activeLineAnchorPx, animate = true)
                     }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp)
-                    ) {
-                        SeekablePlaybackBar(
-                            progress = playbackProgress,
-                            durationMs = durationMs,
-                            onSeek = onSeek,
-                            onInteractingChange = onProgressBarInteractingChange,
-                            modifier = Modifier.fillMaxWidth(),
-                            color = Color.White,
-                            trackColor = Color.White.copy(alpha = 0.18f),
-                            trackHeight = 3.dp,
-                            expandedTrackHeight = 10.dp
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                formatMs(positionMs),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.7f)
-                            )
-                            Text(
-                                if (durationMs > 0) formatMs(durationMs) else "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.7f)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                HapticIconButton(onClick = onSkipPrev, modifier = Modifier.size(64.dp)) {
-                                    Icon(
-                                        Icons.Rounded.SkipPrevious,
-                                        contentDescription = "Previous",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(68.dp)
-                                    )
-                                }
-                                val playInteraction = remember { MutableInteractionSource() }
-                                Box(
-                                    modifier = Modifier
-                                        .size(96.dp)
-                                        .pressScale(playInteraction)
-                                        .hapticClickable(
-                                            interactionSource = playInteraction,
-                                            indication = null
-                                        ) { onPlayPause() },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play/Pause",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(72.dp)
-                                    )
-                                }
-                                HapticIconButton(onClick = onSkipNext, modifier = Modifier.size(64.dp)) {
-                                    Icon(
-                                        Icons.Rounded.SkipNext,
-                                        contentDescription = "Next",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(68.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    // Sits above the gesture handle or the 3-button bar, whichever is in use.
+                    .navigationBarsPadding()
+                    .padding(bottom = LyricsPillBottomGap)
+            )
         }
 
         if (showCustomizeSheet) {
@@ -3762,6 +3543,191 @@ private fun LyricsPanel(
     }
 }
 
+/** Slim now-playing bar shared by the scrolled player and the lyrics sheet. */
+@Composable
+private fun CompactPlayerBar(
+    title: String,
+    artistName: String,
+    artworkUrl: String?,
+    isPlaying: Boolean,
+    progress: Float,
+    containerColor: Color,
+    accentColor: Color,
+    onPlayPause: () -> Unit,
+    modifier: Modifier = Modifier,
+    actions: @Composable () -> Unit = {}
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(containerColor)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(66.dp)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = artworkUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(6.dp))
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = artistName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            actions()
+            HapticIconButton(
+                onClick = onPlayPause,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .height(3.dp)
+                .background(Color.White.copy(alpha = 0.18f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(progress)
+                    .fillMaxHeight()
+                    .background(accentColor)
+            )
+        }
+    }
+}
+
+/**
+ * Floating Share | Sync pill with a frosted-glass look: a blurred copy of the lyrics
+ * behind it, a dark tint for contrast, and a light rim. Without blur support (API 30)
+ * the tint is nearly opaque so the labels stay readable.
+ */
+@Composable
+private fun LyricsActionPill(
+    contentLayer: GraphicsLayer,
+    contentCoordinates: () -> LayoutCoordinates?,
+    redrawKey: () -> Long,
+    shareEnabled: Boolean,
+    syncEnabled: Boolean,
+    onShare: () -> Unit,
+    onSync: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val canBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    var contentOffset by remember { mutableStateOf(Offset.Zero) }
+    val shape = RoundedCornerShape(50)
+    val rim = remember {
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.10f)))
+    }
+    val sheen = remember {
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.05f)))
+    }
+    Box(
+        modifier = modifier
+            .height(48.dp)
+            .onGloballyPositioned { pill ->
+                contentCoordinates()?.takeIf { it.isAttached }?.let {
+                    contentOffset = it.localPositionOf(pill, Offset.Zero)
+                }
+            }
+            .clip(shape)
+            .border(1.dp, rim, shape)
+    ) {
+        if (canBlur) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .blur(LyricsPillBlurRadius)
+                    .drawBehind {
+                        redrawKey()
+                        translate(-contentOffset.x, -contentOffset.y) { drawLayer(contentLayer) }
+                    }
+            )
+        }
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(Color.Black.copy(alpha = if (canBlur) 0.30f else 0.82f))
+                .background(sheen)
+        )
+        Row(modifier = Modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+            LyricsPillAction(
+                label = "Share",
+                icon = painterResource(id = R.drawable.share_24px),
+                enabled = shareEnabled,
+                onClick = onShare
+            )
+            Box(
+                Modifier
+                    .width(1.dp)
+                    .height(20.dp)
+                    .background(Color.White.copy(alpha = 0.32f))
+            )
+            LyricsPillAction(
+                label = "Sync",
+                icon = rememberVectorPainter(Icons.Rounded.Sync),
+                enabled = syncEnabled,
+                onClick = onSync
+            )
+        }
+    }
+}
+
+@Composable
+private fun LyricsPillAction(
+    label: String,
+    icon: Painter,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val tint = Color.White.copy(alpha = if (enabled) 1f else 0.4f)
+    Row(
+        modifier = Modifier
+            .fillMaxHeight()
+            .hapticClickable(
+                enabled = enabled,
+                role = Role.Button,
+                indication = ripple(color = Color.White),
+                onClick = onClick
+            )
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(painter = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        Text(text = label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
 @Composable
 private fun LyricsTranslateButton(
     active: Boolean,
@@ -3804,34 +3770,20 @@ private fun LyricsProviderDropdown(
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val displayLabel = activeProvider ?: "Provider"
 
     Box(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(100))
-                .background(Color.White.copy(alpha = 0.14f))
-                .hapticClickable {
-                    expanded = true
-                    onMenuOpen()
-                }
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        HapticIconButton(
+            onClick = {
+                expanded = true
+                onMenuOpen()
+            },
+            modifier = Modifier.size(40.dp)
         ) {
-            Text(
-                text = displayLabel,
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
             Icon(
-                imageVector = Icons.Rounded.ExpandMore,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
+                imageVector = Icons.Rounded.Tune,
+                contentDescription = "Lyrics source: ${activeProvider ?: "none"}",
+                tint = Color.White.copy(alpha = 0.8f),
+                modifier = Modifier.size(20.dp)
             )
         }
         DropdownMenu(

@@ -20,10 +20,6 @@ data class HomeFeed(
 enum class SectionLayout {
     /** UI decides via title pattern matching (API sections). */
     DEFAULT,
-    /** Full-width banner card (Continue Playing, 1 item). */
-    HERO_CARD,
-    /** Hero + 3 compact cards below (mature Continue Playing). */
-    HERO_WITH_TOP_PICKS,
     /** Wider album cards in LazyRow. */
     ALBUM_CAROUSEL,
     /** Song cards in a horizontal carousel. */

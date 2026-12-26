@@ -91,11 +91,13 @@ data class SongPlayCountDbRecord(
     val lastPlayedAt: Long
 )
 
-data class ArtistPlayCountDbRecord(
-    val artistId: String,
+data class SongSkipDbRecord(
+    val videoId: String,
+    val title: String,
     val artistName: String,
-    val playCount: Int,
-    val lastPlayedAt: Long
+    val artistId: String?,
+    val skipCount: Int,
+    val lastSkippedAt: Long
 )
 
 data class PlayedCacheDbRecord(
@@ -124,6 +126,7 @@ class SQLiteDatabaseHelper(context: Context) : SQLiteOpenHelper(
         createCustomAlbumTables(db)
         createListeningHistoryTables(db)
         createPlayedCacheTable(db)
+        createSongSkipsTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -138,6 +141,9 @@ class SQLiteDatabaseHelper(context: Context) : SQLiteOpenHelper(
         }
         if (oldVersion < 5) {
             createCustomAlbumTables(db)
+        }
+        if (oldVersion < 6) {
+            createSongSkipsTable(db)
         }
     }
 
@@ -207,23 +213,33 @@ class SQLiteDatabaseHelper(context: Context) : SQLiteOpenHelper(
         }, "album_id = ?", arrayOf(albumId)) == 1) { "Album no longer exists." }
     }
 
+    fun getRecentCustomAlbumSongs(limit: Int): List<MediaItem> = readableDatabase.query(
+        "custom_album_items", null, null, null, null, null, "added_at DESC", limit.toString()
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(cursor.toCustomAlbumSong())
+        }
+    }
+
     fun getCustomAlbumItems(albumId: String): List<MediaItem> =
         readableDatabase.query("custom_album_items", null, "album_id = ?", arrayOf(albumId),
             null, null, "position ASC, added_at ASC").use { cursor ->
             buildList {
-                while (cursor.moveToNext()) add(MediaItem(
-                    videoId = cursor.getString(cursor.getColumnIndexOrThrow("video_id")),
-                    title = cursor.getString(cursor.getColumnIndexOrThrow("title")),
-                    artistName = cursor.getString(cursor.getColumnIndexOrThrow("artist_name")),
-                    artistId = cursor.getString(cursor.getColumnIndexOrThrow("artist_id")),
-                    albumName = cursor.getString(cursor.getColumnIndexOrThrow("source_album_name")),
-                    albumId = cursor.getString(cursor.getColumnIndexOrThrow("source_album_id")),
-                    thumbnailUrl = cursor.getString(cursor.getColumnIndexOrThrow("thumbnail_url")),
-                    durationText = cursor.getString(cursor.getColumnIndexOrThrow("duration_text")),
-                    musicVideoType = cursor.getString(cursor.getColumnIndexOrThrow("music_video_type"))
-                ))
+                while (cursor.moveToNext()) add(cursor.toCustomAlbumSong())
             }
         }
+
+    private fun Cursor.toCustomAlbumSong(): MediaItem = MediaItem(
+        videoId = getString(getColumnIndexOrThrow("video_id")),
+        title = getString(getColumnIndexOrThrow("title")),
+        artistName = getString(getColumnIndexOrThrow("artist_name")),
+        artistId = getString(getColumnIndexOrThrow("artist_id")),
+        albumName = getString(getColumnIndexOrThrow("source_album_name")),
+        albumId = getString(getColumnIndexOrThrow("source_album_id")),
+        thumbnailUrl = getString(getColumnIndexOrThrow("thumbnail_url")),
+        durationText = getString(getColumnIndexOrThrow("duration_text")),
+        musicVideoType = getString(getColumnIndexOrThrow("music_video_type"))
+    )
 
     fun getCustomAlbumIdsForTrack(videoId: String): Set<String> = readableDatabase.query(
         "custom_album_items", arrayOf("album_id"), "video_id = ?", arrayOf(videoId), null, null, null
@@ -589,28 +605,6 @@ class SQLiteDatabaseHelper(context: Context) : SQLiteOpenHelper(
         )
     }
 
-    fun incrementArtistPlayCount(
-        artistId: String,
-        artistName: String,
-        playedAt: Long
-    ) {
-        writableDatabase.execSQL(
-            """
-            INSERT INTO artist_play_counts (
-                artist_id,
-                artist_name,
-                play_count,
-                last_played_at
-            ) VALUES (?, ?, 1, ?)
-            ON CONFLICT(artist_id) DO UPDATE SET
-                artist_name = excluded.artist_name,
-                play_count = artist_play_counts.play_count + 1,
-                last_played_at = excluded.last_played_at
-            """.trimIndent(),
-            arrayOf(artistId, artistName, playedAt)
-        )
-    }
-
     fun getRecentlyPlayed(limit: Int): List<ListeningEventDbRecord> = readableDatabase.query(
         "listening_history",
         null,
@@ -641,26 +635,56 @@ class SQLiteDatabaseHelper(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun getTopPlayedArtists(limit: Int): List<ArtistPlayCountDbRecord> = readableDatabase.query(
-        "artist_play_counts",
+    fun incrementSongSkip(
+        videoId: String,
+        title: String,
+        artistName: String,
+        artistId: String?,
+        skippedAt: Long
+    ) {
+        writableDatabase.execSQL(
+            """
+            INSERT INTO song_skips (video_id, title, artist_name, artist_id, skip_count, last_skipped_at)
+            VALUES (?, ?, ?, ?, 1, ?)
+            ON CONFLICT(video_id) DO UPDATE SET
+                skip_count = song_skips.skip_count + 1,
+                last_skipped_at = excluded.last_skipped_at
+            """.trimIndent(),
+            arrayOf(videoId, title, artistName, artistId, skippedAt)
+        )
+    }
+
+    fun deleteSongSkip(videoId: String) {
+        writableDatabase.delete("song_skips", "video_id = ?", arrayOf(videoId))
+    }
+
+    fun getRecentSongSkips(limit: Int): List<SongSkipDbRecord> = readableDatabase.query(
+        "song_skips",
         null,
         null,
         null,
         null,
         null,
-        "play_count DESC, last_played_at DESC",
+        "last_skipped_at DESC",
         limit.coerceAtLeast(1).toString()
     ).use { cursor ->
         buildList {
-            while (cursor.moveToNext()) add(cursor.toArtistPlayCountRecord())
+            while (cursor.moveToNext()) add(cursor.toSongSkipRecord())
         }
     }
 
-    fun getDistinctPlayedSongCount(): Int = readableDatabase.rawQuery(
-        "SELECT COUNT(DISTINCT video_id) FROM listening_history",
-        null
-    ).use { cursor ->
-        if (cursor.moveToFirst()) cursor.getInt(0) else 0
+    fun pruneSongSkips(keepLatest: Int) {
+        writableDatabase.execSQL(
+            """
+            DELETE FROM song_skips
+            WHERE video_id IN (
+                SELECT video_id FROM song_skips
+                ORDER BY last_skipped_at DESC
+                LIMIT -1 OFFSET ?
+            )
+            """.trimIndent(),
+            arrayOf(keepLatest.coerceAtLeast(1))
+        )
     }
 
     fun normalizeMissingArtistNames(fallbackArtistName: String) {
@@ -719,14 +743,18 @@ class SQLiteDatabaseHelper(context: Context) : SQLiteOpenHelper(
         )
     }
 
-    fun pruneSongPlayCounts(keepTop: Int) {
-        val safeKeep = keepTop.coerceAtLeast(1)
+    /**
+     * Keeps the [keepLatest] most recently played songs. Pruning by play count instead would
+     * delete every new song after its first play once the table is full of older favorites.
+     */
+    fun pruneSongPlayCounts(keepLatest: Int) {
+        val safeKeep = keepLatest.coerceAtLeast(1)
         writableDatabase.execSQL(
             """
             DELETE FROM song_play_counts
             WHERE video_id IN (
                 SELECT video_id FROM song_play_counts
-                ORDER BY play_count DESC, last_played_at DESC
+                ORDER BY last_played_at DESC
                 LIMIT -1 OFFSET ?
             )
             """.trimIndent(),
@@ -753,6 +781,7 @@ class SQLiteDatabaseHelper(context: Context) : SQLiteOpenHelper(
         writableDatabase.execSQL("DELETE FROM listening_history")
         writableDatabase.execSQL("DELETE FROM song_play_counts")
         writableDatabase.execSQL("DELETE FROM artist_play_counts")
+        writableDatabase.execSQL("DELETE FROM song_skips")
     }
 
     fun upsertPlayedCacheEntry(record: PlayedCacheDbRecord) {
@@ -979,6 +1008,21 @@ class SQLiteDatabaseHelper(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_artist_play_counts_play_count ON artist_play_counts(play_count DESC)")
     }
 
+    private fun createSongSkipsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS song_skips (
+                video_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                artist_name TEXT NOT NULL,
+                artist_id TEXT,
+                skip_count INTEGER NOT NULL DEFAULT 0,
+                last_skipped_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
     private fun createPlayedCacheTable(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -1188,11 +1232,13 @@ class SQLiteDatabaseHelper(context: Context) : SQLiteOpenHelper(
         cachedAt = getLongOrZero("cached_at")
     )
 
-    private fun Cursor.toArtistPlayCountRecord(): ArtistPlayCountDbRecord = ArtistPlayCountDbRecord(
-        artistId = getStringOrEmpty("artist_id"),
+    private fun Cursor.toSongSkipRecord(): SongSkipDbRecord = SongSkipDbRecord(
+        videoId = getStringOrEmpty("video_id"),
+        title = getStringOrEmpty("title"),
         artistName = getStringOrEmpty("artist_name"),
-        playCount = getIntOrZero("play_count"),
-        lastPlayedAt = getLongOrZero("last_played_at")
+        artistId = getStringOrNull("artist_id"),
+        skipCount = getIntOrZero("skip_count"),
+        lastSkippedAt = getLongOrZero("last_skipped_at")
     )
 
     private fun Cursor.getStringOrNull(column: String): String? {
@@ -1217,6 +1263,6 @@ class SQLiteDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DATABASE_NAME = "musicality_library.db"
-        private const val DATABASE_VERSION = 5
+        private const val DATABASE_VERSION = 6
     }
 }

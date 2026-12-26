@@ -31,21 +31,16 @@ object HomeDiskCache {
         write(context, API_FILE, ApiFeedPayload(savedAtMillis = System.currentTimeMillis(), feed = feed))
     }
 
-    fun getPersonalization(context: Context, snapshotKey: String): PersonalizedFeedPayload? {
-        val payload = getLatestPersonalization(context) ?: return null
-        return payload.takeIf { it.snapshotKey == snapshotKey }
-    }
-
-    fun getLatestPersonalization(context: Context): PersonalizedFeedPayload? {
+    /** The last saved feed, or null if there is none or, unless [allowExpired], it is old. */
+    fun getPersonalization(context: Context, allowExpired: Boolean = false): PersonalizedFeedPayload? {
         val payload = read<PersonalizedFeedPayload>(context, PERSONALIZATION_FILE) ?: return null
-        if (isExpired(payload.savedAtMillis, PERSONALIZATION_TTL_MS)) return null
+        if (!allowExpired && isExpired(payload.savedAtMillis, PERSONALIZATION_TTL_MS)) return null
         return payload
     }
 
     fun putPersonalization(
         context: Context,
         snapshotKey: String,
-        reservedSectionCount: Int,
         sections: List<HomeSection>
     ) {
         write(
@@ -54,7 +49,6 @@ object HomeDiskCache {
             PersonalizedFeedPayload(
                 savedAtMillis = System.currentTimeMillis(),
                 snapshotKey = snapshotKey,
-                reservedSectionCount = reservedSectionCount,
                 sections = sections
             )
         )
@@ -100,7 +94,6 @@ object HomeDiskCache {
     data class PersonalizedFeedPayload(
         val savedAtMillis: Long,
         val snapshotKey: String,
-        val reservedSectionCount: Int,
         val sections: List<HomeSection>
     )
 }

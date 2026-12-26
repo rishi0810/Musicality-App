@@ -75,6 +75,11 @@ class LibraryRepository private constructor(
         }
     }
 
+    /** Songs in the user's own playlists, most recently added first. */
+    suspend fun recentPlaylistSongs(limit: Int): List<MediaItem> = withContext(Dispatchers.IO) {
+        db.getRecentCustomAlbumSongs(limit)
+    }
+
     suspend fun refresh() = withContext(Dispatchers.IO) {
         writeMutex.withLock { _snapshot.value = loadSnapshot() }
     }

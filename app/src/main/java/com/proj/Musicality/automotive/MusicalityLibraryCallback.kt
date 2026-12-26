@@ -3,7 +3,6 @@ package com.proj.Musicality.automotive
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
@@ -32,7 +31,8 @@ import kotlinx.coroutines.withContext
 class MusicalityLibraryCallback(
     private val serviceScope: CoroutineScope,
     private val libraryRepository: LibraryRepository,
-    private val listeningHistoryRepository: ListeningHistoryRepository
+    private val listeningHistoryRepository: ListeningHistoryRepository,
+    private val resumePositionMs: (videoId: String) -> Long
 ) : MediaLibrarySession.Callback {
 
     // Search results don't live in a persistent folder, so we keep the last
@@ -183,7 +183,7 @@ class MusicalityLibraryCallback(
                 MediaSession.MediaItemsWithStartPosition(
                     ImmutableList.of(playable),
                     0,
-                    C.TIME_UNSET
+                    resumePositionMs(appItem.videoId)
                 )
             )
         }

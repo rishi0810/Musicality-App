@@ -80,7 +80,7 @@ class SimpleCrossfadeManager(@Suppress("UNUSED_PARAMETER") private val context: 
         // Overall timing.
         private const val FADE_DURATION_MS = 6_000L
         private const val PRE_ROLL_MS = 500L
-        private const val TRIGGER_LEAD_MS = FADE_DURATION_MS + PRE_ROLL_MS + 200L  // 6700
+        const val TRIGGER_LEAD_MS = FADE_DURATION_MS + PRE_ROLL_MS + 200L  // 6700
         private const val STEP_MS = 20L
         private const val PRE_ROLL_SETTLE_MS = 200L
         private const val PRE_ROLL_SAMPLES = 3

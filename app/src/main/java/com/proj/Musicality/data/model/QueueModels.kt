@@ -1,8 +1,10 @@
 package com.proj.Musicality.data.model
 
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
 
 @Immutable
+@Serializable
 data class PlaybackQueue(
     val items: List<MediaItem>,
     val currentIndex: Int,
@@ -10,6 +12,7 @@ data class PlaybackQueue(
     val searchQuery: String? = null
 )
 
+@Serializable
 enum class QueueSource {
     HOME,
     SEARCH,

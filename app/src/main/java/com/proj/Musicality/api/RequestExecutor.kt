@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -14,11 +15,34 @@ import java.util.concurrent.TimeUnit
 
 object RequestExecutor {
     private const val TAG = "RequestExecutor"
+    private const val VISITOR_RESPONSE_PEEK_BYTES = 16_384L
     private val VISITOR_ID_REGEX = Regex("""Cg[a-zA-Z0-9%_-]{20,}""")
+    private val VISITOR_DATA_JSON_REGEX = Regex(
+        "^\\s*\\{\\s*\"responseContext\"\\s*:\\s*\\{\\s*\"visitorData\"\\s*:\\s*\"([^\"]+)\""
+    )
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val requestVisitorId = request.header("x-goog-visitor-id")
+            val isWebRemixRequest = request.header("x-youtube-client-name") == "67"
+            val response = chain.proceed(request)
+            // Only sync visitorData for Web Remix requests that actually
+            // carried our visitor ID. Other clients (e.g. the VISIONOS player
+            // or lyrics calls) return a freshly generated visitorData that
+            // must not overwrite the app's persistent anonymous identity.
+            if (isWebRemixRequest && !requestVisitorId.isNullOrBlank()) {
+                runCatching {
+                    response.peekBody(VISITOR_RESPONSE_PEEK_BYTES).string()
+                        .let { body -> VISITOR_DATA_JSON_REGEX.find(body)?.groupValues?.getOrNull(1) }
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { VisitorManager.adoptVisitorIdFromResponse(it) }
+                }
+            }
+            response
+        }
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -179,15 +203,40 @@ object RequestExecutor {
     }
 
     suspend fun executeSearchRequest(query: String, params: String, visitorId: String): String = withContext(Dispatchers.IO) {
-        val body = """
-            {"context":{"client":{"clientName":"${ApiConstants.WEB_REMIX_CLIENT_NAME}","clientVersion":"${ApiConstants.WEB_REMIX_CLIENT_VERSION}"}},"query":"$query","params":"$params"}
-        """.trimIndent().toRequestBody(jsonMediaType)
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", ApiConstants.WEB_REMIX_CLIENT_NAME)
+                    put("clientVersion", ApiConstants.WEB_REMIX_CLIENT_VERSION)
+                    put("gl", "US")
+                    put("hl", "en")
+                    put("visitorData", visitorId)
+                }
+                putJsonObject("request") {
+                    putJsonArray("internalExperimentFlags") {}
+                    put("useSsl", true)
+                }
+                putJsonObject("user") { put("lockedSafetyMode", false) }
+            }
+            put("query", query)
+            put("params", params)
+        }.toString().toRequestBody(jsonMediaType)
 
         val request = Request.Builder()
             .url(ApiConstants.SEARCH_URL)
             .addHeader("User-Agent", ApiConstants.WEB_REMIX_USER_AGENT)
             .addHeader("Content-Type", "application/json")
             .addHeader("x-goog-visitor-id", visitorId)
+            .addHeader("x-goog-api-format-version", "1")
+            .addHeader("x-youtube-client-name", "67")
+            .addHeader("x-youtube-client-version", ApiConstants.WEB_REMIX_CLIENT_VERSION)
+            .addHeader("x-youtube-bootstrap-logged-in", "false")
+            .addHeader("x-origin", "https://music.youtube.com")
+            .addHeader("referer", "https://music.youtube.com/")
+            .addHeader("accept", "application/json")
+            .addHeader("accept-language", "en-US,en;q=0.9")
+            .addHeader("cache-control", "no-cache")
+            .addHeader("accept-charset", "UTF-8")
             .post(body)
             .build()
 
@@ -197,30 +246,26 @@ object RequestExecutor {
     }
 
     suspend fun executeSearchAllRequest(query: String, visitorId: String): String = withContext(Dispatchers.IO) {
-        val body = """
-            {
-                "context": {
-                    "client": {
-                        "clientName": "WEB_REMIX",
-                        "clientVersion": "${ApiConstants.ALL_SEARCH_CLIENT_VERSION}",
-                        "gl": "IN",
-                        "hl": "en",
-                        "visitorData": "$visitorId"
-                    },
-                    "request": {
-                        "internalExperimentFlags": [],
-                        "useSsl": true
-                    },
-                    "user": {
-                        "lockedSafetyMode": false
-                    }
-                },
-                "query": "$query"
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", ApiConstants.WEB_REMIX_CLIENT_NAME)
+                    put("clientVersion", ApiConstants.ALL_SEARCH_CLIENT_VERSION)
+                    put("gl", "IN")
+                    put("hl", "en")
+                    put("visitorData", visitorId)
+                }
+                putJsonObject("request") {
+                    putJsonArray("internalExperimentFlags") {}
+                    put("useSsl", true)
+                }
+                putJsonObject("user") { put("lockedSafetyMode", false) }
             }
-        """.trimIndent().toRequestBody(jsonMediaType)
+            put("query", query)
+        }.toString().toRequestBody(jsonMediaType)
 
         val request = Request.Builder()
-            .url(ApiConstants.SEARCH_URL + "?prettyPrint=false")
+            .url(ApiConstants.SEARCH_URL)
             .addHeader("x-goog-api-format-version", "1")
             .addHeader("x-youtube-client-name", "67")
             .addHeader("x-youtube-client-version", ApiConstants.ALL_SEARCH_CLIENT_VERSION)
@@ -243,9 +288,23 @@ object RequestExecutor {
 
 
     suspend fun executeSuggestionRequest(input: String, visitorId: String): String = withContext(Dispatchers.IO) {
-        val body = """
-            {"context":{"client":{"clientName":"${ApiConstants.WEB_REMIX_CLIENT_NAME}","clientVersion":"${ApiConstants.WEB_REMIX_CLIENT_VERSION}","gl":"US","hl":"en","visitorData":"$visitorId"},"request":{"internalExperimentFlags":[],"useSsl":true},"user":{"lockedSafetyMode":false}},"input":"$input"}
-        """.trimIndent().toRequestBody(jsonMediaType)
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", ApiConstants.WEB_REMIX_CLIENT_NAME)
+                    put("clientVersion", ApiConstants.WEB_REMIX_CLIENT_VERSION)
+                    put("gl", "US")
+                    put("hl", "en")
+                    put("visitorData", visitorId)
+                }
+                putJsonObject("request") {
+                    putJsonArray("internalExperimentFlags") {}
+                    put("useSsl", true)
+                }
+                putJsonObject("user") { put("lockedSafetyMode", false) }
+            }
+            put("input", input)
+        }.toString().toRequestBody(jsonMediaType)
 
         val request = Request.Builder()
             .url(ApiConstants.SUGGESTION_URL)
@@ -524,10 +583,10 @@ object RequestExecutor {
         }
 
         val match = VISITOR_ID_REGEX.find(raw)?.value
-        val result = match?.let {
-            java.net.URLDecoder.decode(it, "UTF-8")
-        } ?: ""
-        Log.d(TAG, "fetchBrowseVisitorId: regex match='${match?.take(30)}', decoded result='${result.take(30)}...' (${result.length} chars)")
+        // Keep the visitor ID in its wire format (percent-encoded padding),
+        // matching the web client's context.client.visitorData / visitor header.
+        val result = match ?: ""
+        Log.d(TAG, "fetchBrowseVisitorId: regex match='${match?.take(30)}', result='${result.take(30)}...' (${result.length} chars)")
         if (result.isBlank()) Log.e(TAG, "fetchBrowseVisitorId: FAILED - no visitor ID extracted!")
         result
     }

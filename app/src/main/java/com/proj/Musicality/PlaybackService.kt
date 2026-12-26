@@ -14,6 +14,7 @@ import androidx.media3.session.MediaSession
 import com.proj.Musicality.automotive.MusicalityLibraryCallback
 import com.proj.Musicality.automotive.toAppMediaItem
 import com.proj.Musicality.cache.AudioFileCache
+import com.proj.Musicality.cache.LastPlaybackStore
 import com.proj.Musicality.crossfade.CrossfadeDelegatingPlayer
 import com.proj.Musicality.data.local.LibraryRepository
 import com.proj.Musicality.data.local.ListeningHistoryRepository
@@ -35,6 +36,7 @@ class PlaybackService : MediaLibraryService() {
     companion object {
         private const val TAG = "PlaybackService"
         private const val PLAYED_CACHE_MIN_PLAY_MS = 20_000L
+        private const val POSITION_SAVE_INTERVAL_MS = 5_000L
         const val ACTION_OPEN_PLAYER_FROM_NOTIFICATION =
             "com.proj.Musicality.action.OPEN_PLAYER_FROM_NOTIFICATION"
         var delegatingPlayer: CrossfadeDelegatingPlayer? = null
@@ -46,6 +48,7 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var serviceScope: CoroutineScope
     private var autoAdvanceJob: Job? = null
     private var autoPlayedCacheJob: Job? = null
+    private var positionSaveJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -130,6 +133,26 @@ class PlaybackService : MediaLibraryService() {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 scheduleAutoPlayedCache(mediaItem)
             }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                savePlaybackPosition()
+                positionSaveJob?.cancel()
+                if (!isPlaying) return
+                positionSaveJob = serviceScope.launch(Dispatchers.Main) {
+                    while (true) {
+                        delay(POSITION_SAVE_INTERVAL_MS)
+                        savePlaybackPosition()
+                    }
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) savePlaybackPosition()
+            }
         })
 
         val activityIntent = Intent(this, MainActivity::class.java).apply {
@@ -149,7 +172,8 @@ class PlaybackService : MediaLibraryService() {
         val libraryCallback = MusicalityLibraryCallback(
             serviceScope = serviceScope,
             libraryRepository = LibraryRepository.getInstance(applicationContext),
-            listeningHistoryRepository = ListeningHistoryRepository.getInstance(applicationContext)
+            listeningHistoryRepository = ListeningHistoryRepository.getInstance(applicationContext),
+            resumePositionMs = { LastPlaybackStore.positionFor(applicationContext, it) }
         )
 
         mediaSession = MediaLibrarySession.Builder(this, forwarding, libraryCallback)
@@ -169,6 +193,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         Log.d(TAG, "onDestroy")
+        savePlaybackPosition()
         mediaSession?.release()
         delegatingPlayer?.release()
         autoPlayedCacheJob?.cancel()
@@ -176,6 +201,21 @@ class PlaybackService : MediaLibraryService() {
         delegatingPlayer = null
         mediaSession = null
         super.onDestroy()
+    }
+
+    /** Stores where the current song is, so the next app open can resume from there. */
+    private fun savePlaybackPosition() {
+        val player = delegatingPlayer ?: return
+        val mediaItem = player.currentMediaItem ?: return
+        // While a song is still loading the player holds a placeholder with no URI, whose
+        // position of 0 must not replace the saved one.
+        if (mediaItem.localConfiguration == null || isAutoInitiated()) return
+        LastPlaybackStore.savePosition(
+            context = applicationContext,
+            videoId = mediaItem.mediaId,
+            positionMs = player.currentPosition,
+            durationMs = player.duration
+        )
     }
 
     // ── Android Auto queue advancement ──

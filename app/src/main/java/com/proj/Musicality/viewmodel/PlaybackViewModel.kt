@@ -24,6 +24,7 @@ import com.proj.Musicality.api.VisitorManager
 import com.proj.Musicality.api.StreamRequestResolver
 import com.proj.Musicality.cache.AppCache
 import com.proj.Musicality.cache.AudioFileCache
+import com.proj.Musicality.cache.LastPlaybackStore
 import com.proj.Musicality.data.local.LibraryRepository
 import com.proj.Musicality.data.local.ListeningHistoryRepository
 import java.io.File
@@ -51,14 +52,17 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import com.proj.Musicality.data.parser.NextParser
 import com.proj.Musicality.crossfade.SimpleCrossfadeManager
+import com.proj.Musicality.util.countedPlayThresholdMs
 import com.proj.Musicality.util.shouldRestartCurrentTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
@@ -127,6 +131,11 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         private const val LIBRARY_EXTENSION_SEED_COUNT = 5
         private const val LONG_FORM_THRESHOLD_SECONDS = 900L
         private const val PLAYED_CACHE_MIN_PLAY_MS = 20_000L
+        private const val PLAY_TRACKING_INTERVAL_MS = 1_000L
+        private const val MIN_HEARD_FOR_SKIP_MS = 2_000L
+        private const val QUEUE_SAVE_DELAY_MS = 500L
+        private const val CROSSFADE_SAVE_RECHECK_MS = 250L
+        private const val AUTO_MEDIA_ID_PREFIX = "tr|"
     }
 
     private val _state = MutableStateFlow(PlaybackState())
@@ -191,6 +200,22 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     private var lastRewindRealtimeMs: Long = 0L
     private var playedCacheTimerJob: Job? = null
     private var pendingPlayedCacheVideoId: String? = null
+
+    private var playTrackingJob: Job? = null
+    // The current song until it has been heard long enough to count as a play.
+    private var uncountedItem: MediaItem? = null
+    private var uncountedHeardMs = 0L
+
+    // True while the song from the last session is shown but not loaded into the player.
+    // It loads, from the saved position, on the first tap of play.
+    private var isRestoredItemPending = false
+    // False until the last session has been read, so an early sync can't replace it.
+    private var isRestoreChecked = false
+    // Where the track being loaded will start; shown until the player reports its own position.
+    private var loadingStartPositionMs = 0L
+    private val lastPlayback = viewModelScope.async(Dispatchers.IO) {
+        LastPlaybackStore.load(application.applicationContext)
+    }
     private val listeningHistoryRepository =
         ListeningHistoryRepository.getInstance(application.applicationContext)
     private val libraryRepository =
@@ -202,6 +227,19 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             crossfadeManager.setEnabled(true)
         }
         connectToSession()
+        viewModelScope.launch {
+            _state.map { it.queue }.distinctUntilChanged().collectLatest { queue ->
+                val current = queue.items.getOrNull(queue.currentIndex) ?: return@collectLatest
+                if (current.videoId.startsWith(AUTO_MEDIA_ID_PREFIX)) return@collectLatest
+                delay(QUEUE_SAVE_DELAY_MS)
+                // The queue moves to the incoming song when a crossfade starts. Keep the
+                // outgoing one saved until the fade ends, so leaving mid-fade returns to it.
+                while (crossfadeManager.isTransitioning()) delay(CROSSFADE_SAVE_RECHECK_MS)
+                withContext(Dispatchers.IO) {
+                    LastPlaybackStore.saveQueue(application.applicationContext, queue)
+                }
+            }
+        }
         viewModelScope.launch {
             PlaybackService.skipEvents.collect { direction ->
                 Log.d(TAG, "Skip event from notification: direction=$direction")
@@ -283,16 +321,81 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                     .onSuccess { controller ->
                         mediaController = controller
                         setupPlayerListener()
-                        syncStateFromPlayer(controller)
+                        viewModelScope.launch {
+                            restoreLastPlayback(controller)
+                            syncStateFromPlayer(controller)
+                        }
                     }
                     .onFailure { error ->
                         Log.e(TAG, "Failed to connect MediaController", error)
                         controllerFuture = null
                         mediaController = null
+                        isRestoreChecked = true
                     }
             },
             ContextCompat.getMainExecutor(app)
         )
+    }
+
+    /**
+     * Brings back the last session's queue. If the player has nothing left to play, the song is
+     * only shown, paused at its saved position; if the service still has it, just the queue is used.
+     */
+    private suspend fun restoreLastPlayback(player: Player) {
+        if (isRestoreChecked) return
+        val saved = lastPlayback.await()
+        isRestoreChecked = true
+        // The user may already have started something else.
+        if (saved == null || _state.value.currentItem != null) return
+
+        val playingId = player.currentMediaItem?.mediaId?.takeIf { player.hasPlayableItem() }
+        val index = if (playingId == null) {
+            saved.queue.currentIndex
+        } else {
+            saved.queue.items.indexOfFirst { it.videoId == playingId }
+        }
+        val item = saved.queue.items.getOrNull(index) ?: return
+        val queue = saved.queue.copy(currentIndex = index)
+        resetLibraryTailExtensionContext(queue)
+        isRestoredItemPending = playingId == null
+        // SINGLE and SEARCH queues get their next songs once playback starts.
+        val willCrossfade = _crossfadeEnabled.value && !isLongFormContent(item) &&
+            (nextIndexForQueue(queue) != null ||
+                queue.source == QueueSource.SINGLE || queue.source == QueueSource.SEARCH)
+        _positionMs.value = if (playingId == null) {
+            LastPlaybackStore.resumePosition(
+                positionMs = saved.positionMs,
+                durationMs = saved.durationMs,
+                crossfadeLeadMs = SimpleCrossfadeManager.TRIGGER_LEAD_MS.takeIf { willCrossfade }
+            )
+        } else {
+            0L
+        }
+        _state.update {
+            it.copy(
+                currentItem = item,
+                queue = queue,
+                isPlaying = false,
+                durationMs = if (playingId == null) saved.durationMs else 0L
+            )
+        }
+    }
+
+    /** False when the player is empty, holds only a placeholder, or has reached the end. */
+    private fun Player.hasPlayableItem(): Boolean =
+        playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING
+
+    /** Loads the restored song from its saved position. */
+    private fun playRestoredItem() {
+        val current = _state.value
+        val item = current.currentItem ?: return
+        fetchAndPlay(item, startPositionMs = _positionMs.value)
+        if (current.queue.source == QueueSource.SINGLE || current.queue.source == QueueSource.SEARCH) {
+            loadUpNextQueue(item.videoId)
+        } else {
+            prefetchNext(current.queue)
+        }
+        maybeExtendLibraryQueueFromCurrentPosition()
     }
 
     private fun activePlayer(): Player? = mediaController ?: PlaybackService.delegatingPlayer
@@ -396,8 +499,13 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun syncStateFromPlayer(player: Player?) {
-        if (player == null) return
+        if (player == null || !isRestoreChecked) return
         val sessionItem = player.currentMediaItem
+        if (isRestoredItemPending) {
+            // An empty or finished player must not reset the restored position.
+            if (sessionItem == null || !player.hasPlayableItem()) return
+            isRestoredItemPending = false
+        }
         val metadata = sessionItem?.mediaMetadata
         val currentState = _state.value
         val existingItem = currentState.currentItem
@@ -446,7 +554,11 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 repeatMode = player.repeatMode
             )
         }
-        _positionMs.value = player.currentPosition.coerceAtLeast(0L)
+        _positionMs.value = if (_loadingTrackId.value == mediaId) {
+            loadingStartPositionMs
+        } else {
+            player.currentPosition.coerceAtLeast(0L)
+        }
         if (player.isPlaying) startPositionPolling() else stopPositionPolling()
     }
 
@@ -539,8 +651,52 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
 
     fun skipNext() {
         if (_playbackErrorReport.value != null) return
+        recordSkipIfEarly()
         cancelUserDrivenCrossfade(reason = "skipNext")
         advanceToNextInternal()
+    }
+
+    /**
+     * Counts [item] as played once it has been heard for long enough. Time already heard before
+     * a resume ([startPositionMs]) is included; a play counted back then isn't counted again.
+     */
+    private fun trackPlay(item: MediaItem, startPositionMs: Long = 0L) {
+        playTrackingJob?.cancel()
+        uncountedItem = null
+        uncountedHeardMs = 0L
+        fun thresholdMs(): Long = countedPlayThresholdMs(
+            _state.value.durationMs.takeIf { it > 0L }
+                ?: (parseDurationToSeconds(item.durationText) * 1_000L)
+        )
+        if (startPositionMs >= thresholdMs()) return
+
+        uncountedItem = item
+        playTrackingJob = viewModelScope.launch {
+            while (startPositionMs + uncountedHeardMs < thresholdMs()) {
+                delay(PLAY_TRACKING_INTERVAL_MS)
+                val state = _state.value
+                if (state.currentItem?.videoId != item.videoId) return@launch
+                if (state.isPlaying) uncountedHeardMs += PLAY_TRACKING_INTERVAL_MS
+            }
+            uncountedItem = null
+            if (com.proj.Musicality.config.AppConfig.listeningHistoryPaused.value) return@launch
+            runCatching { listeningHistoryRepository.recordPlayback(item) }
+                .onFailure { Log.w(TAG, "recordPlayback failed", it) }
+            HomePrefetchManager.prefetch(getApplication<Application>().applicationContext)
+        }
+    }
+
+    /** Pressing next early in a song is a sign the user didn't want to hear it. */
+    private fun recordSkipIfEarly() {
+        val item = uncountedItem ?: return
+        if (item.videoId != _state.value.currentItem?.videoId) return
+        if (uncountedHeardMs < MIN_HEARD_FOR_SKIP_MS || nextIndexForQueue(_state.value.queue) == null) return
+        uncountedItem = null
+        if (com.proj.Musicality.config.AppConfig.listeningHistoryPaused.value) return
+        viewModelScope.launch {
+            runCatching { listeningHistoryRepository.recordSkip(item) }
+                .onFailure { Log.w(TAG, "recordSkip failed", it) }
+        }
     }
 
     private fun advanceToNextInternal() {
@@ -586,6 +742,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             playSingle(item)
             return
         }
+        if (current.currentItem.videoId == item.videoId) return
 
         val updatedItems = current.queue.items.toMutableList()
         val insertIndex = (current.queue.currentIndex + 1).coerceAtMost(updatedItems.size)
@@ -601,7 +758,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
 
         _state.update {
             it.copy(
-                queue = it.queue.copy(items = updatedItems)
+                queue = it.queue.withItemsKeepingCurrent(updatedItems, current.currentItem.videoId)
             )
         }
     }
@@ -612,6 +769,8 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             playSingle(item)
             return
         }
+
+        if (current.currentItem.videoId == item.videoId) return
 
         val updatedItems = current.queue.items.toMutableList()
         val existingIndex = updatedItems.indexOfFirst { it.videoId == item.videoId }
@@ -624,10 +783,17 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
 
         _state.update {
             it.copy(
-                queue = it.queue.copy(items = updatedItems)
+                queue = it.queue.withItemsKeepingCurrent(updatedItems, current.currentItem.videoId)
             )
         }
     }
+
+    /** Moving an earlier song shifts the playing one, so its index has to follow. */
+    private fun PlaybackQueue.withItemsKeepingCurrent(newItems: List<MediaItem>, currentVideoId: String): PlaybackQueue =
+        copy(
+            items = newItems,
+            currentIndex = newItems.indexOfFirst { it.videoId == currentVideoId }.takeIf { it >= 0 } ?: currentIndex
+        )
 
     fun skipPrev() {
         if (_playbackErrorReport.value != null) return
@@ -636,6 +802,10 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         val current = _state.value
         val currentTrackId = current.currentItem?.videoId
         val effectivePlayer = activePlayer()
+        if (isRestoredItemPending && shouldRestartCurrentTrack(_positionMs.value)) {
+            seekTo(0L)
+            return
+        }
         val shouldForcePrevious =
             wasTransitioning || isWithinCrossfadePreviousWindow(currentTrackId)
                 || isWithinRewindPreviousWindow()
@@ -712,6 +882,10 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     fun togglePlayPause() {
         if (_playbackErrorReport.value != null) return
         cancelUserDrivenCrossfade(reason = "togglePlayPause")
+        if (isRestoredItemPending) {
+            playRestoredItem()
+            return
+        }
 
         val exo = activePlayer() ?: return
         if (exo.isPlaying) exo.pause() else exo.play()
@@ -720,6 +894,15 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     fun seekTo(positionMs: Long) {
         cancelUserDrivenCrossfade(reason = "seekTo")
         val current = _state.value
+        val currentItem = current.currentItem
+        if (isRestoredItemPending && currentItem != null) {
+            // Nothing is loaded yet: move the point that play will start from.
+            _positionMs.value = positionMs
+            LastPlaybackStore.savePosition(
+                getApplication(), currentItem.videoId, positionMs, current.durationMs
+            )
+            return
+        }
         val exo = activePlayer() ?: return
         exo.seekTo(positionMs)
         _positionMs.value = positionMs
@@ -746,7 +929,8 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         val next = nextIndexForQueue(current.queue)
         if (next != null) {
             Log.d(TAG, "autoAdvance: advancing to index $next")
-            skipNext()
+            cancelUserDrivenCrossfade(reason = "autoAdvance")
+            advanceToNextInternal()
         } else {
             Log.d(TAG, "autoAdvance: end of queue")
             _state.update { it.copy(isPlaying = false) }
@@ -849,6 +1033,8 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
      * Deferred to panel-open to avoid extra requests for tracks nobody reads.
      */
     fun prepareLyricsTranslation(item: MediaItem) {
+        // Lyrics normally load with playback; a restored song hasn't played yet.
+        if (isRestoredItemPending && lyricsProviderTrackId != item.videoId) fetchLyrics(item)
         if (lyricsProviderTrackId != item.videoId) return
         if (translationProbedFor == item.videoId || translationProbeJob?.isActive == true) return
         if (_lyricsTranslation.value !is LyricsTranslationState.Unavailable) return
@@ -922,7 +1108,9 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         return snapshot
     }
 
-    private fun fetchAndPlay(initialItem: MediaItem) {
+    private fun fetchAndPlay(initialItem: MediaItem, startPositionMs: Long = 0L) {
+        isRestoredItemPending = false
+        loadingStartPositionMs = startPositionMs
         crossfadeManager.resetTriggerForTrack(initialItem.videoId)
         ensureServiceStarted()
         _loadingTrackId.value = initialItem.videoId
@@ -972,12 +1160,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 if (item != initialItem) activePlayer()?.setMediaItem(buildSessionPlaceholderMedia(item))
                 fetchLyrics(item)
             }
-            viewModelScope.launch(Dispatchers.IO) {
-                if (!com.proj.Musicality.config.AppConfig.listeningHistoryPaused.value) {
-                    runCatching { listeningHistoryRepository.recordPlayback(item) }
-                    HomePrefetchManager.prefetch(getApplication<Application>().applicationContext, forcePersonalization = true)
-                }
-            }
+            withContext(Dispatchers.Main) { trackPlay(item, startPositionMs) }
 
             // Short-circuit on local files (downloads + played cache) so playback works offline
             // and avoids a network round-trip when duration is unknown. Local audio is always
@@ -987,7 +1170,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             if (localFile != null) {
                 Log.d(PLAYBACK_FLOW_TAG, "source=local videoId=${item.videoId} sizeKb=${localFile.length() / 1024}")
                 val fileUri = localFile.toURI().toString()
-                startExoPlayback(fileUri, item)
+                startExoPlayback(fileUri, item, startPositionMs)
                 return@launch
             }
 
@@ -1032,7 +1215,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 if (streamUrl != null) {
                     val playableUrl = streamUrl.withFullRange()
                     Log.d(TAG, "fetchAndPlay: streaming long-form '${item.videoId}' (dur=${item.durationText})")
-                    startLongFormPlayback(playableUrl, item)
+                    startLongFormPlayback(playableUrl, item, startPositionMs)
                 } else {
                     Log.e(TAG, "fetchAndPlay: stream URL unavailable for long-form '${item.videoId}'")
                     withContext(Dispatchers.Main) {
@@ -1064,7 +1247,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 Log.d(PLAYBACK_FLOW_TAG, "source=stream videoId=${item.videoId} parallelDownload=true")
-                startLongFormPlayback(streamUrl.withFullRange(), item)
+                startLongFormPlayback(streamUrl.withFullRange(), item, startPositionMs)
 
                 val file = AudioFileCache.getOrDownload(item.videoId)
                 if (file != null) {
@@ -1086,7 +1269,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             if (file != null) {
                 val fileUri = file.toURI().toString()
                 Log.d(TAG, "fetchAndPlay: playing '${item.videoId}' (${file.length() / 1024}KB)")
-                startExoPlayback(fileUri, item)
+                startExoPlayback(fileUri, item, startPositionMs)
                 startPlayedCacheTimer(item, file)
             } else {
                 Log.e(TAG, "fetchAndPlay: Failed to download audio for '${item.videoId}'")
@@ -1253,7 +1436,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private suspend fun startExoPlayback(url: String, item: MediaItem) {
+    private suspend fun startExoPlayback(url: String, item: MediaItem, startPositionMs: Long) {
         withContext(Dispatchers.Main) {
             if (_state.value.currentItem?.videoId != item.videoId) {
                 Log.d(TAG, "startExoPlayback: skipping stale playback for '${item.videoId}'")
@@ -1277,7 +1460,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 )
                 .build()
 
-            exo.setMediaItem(media3Item)
+            exo.setMediaItem(media3Item, startPositionMs)
             exo.prepare()
             exo.play()
             clearLoadingIfMatches(item.videoId)
@@ -1285,7 +1468,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
     }
 
     @OptIn(UnstableApi::class)
-    private suspend fun startLongFormPlayback(url: String, item: MediaItem) {
+    private suspend fun startLongFormPlayback(url: String, item: MediaItem, startPositionMs: Long) {
         withContext(Dispatchers.Main) {
             if (_state.value.currentItem?.videoId != item.videoId) {
                 Log.d(TAG, "startLongFormPlayback: skipping stale playback for '${item.videoId}'")
@@ -1334,7 +1517,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
             val mediaSource = ProgressiveMediaSource.Factory(resolvingFactory)
                 .createMediaSource(media3Item)
 
-            exo.setMediaSource(mediaSource)
+            exo.setMediaSource(mediaSource, startPositionMs)
             exo.prepare()
             exo.play()
             clearLoadingIfMatches(item.videoId)
@@ -1399,12 +1582,7 @@ class PlaybackViewModel(application: Application) : AndroidViewModel(application
                 }
                 _positionMs.value = 0L
                 fetchLyrics(nextItem)
-                withContext(Dispatchers.IO) {
-                    if (!com.proj.Musicality.config.AppConfig.listeningHistoryPaused.value) {
-                        runCatching { listeningHistoryRepository.recordPlayback(nextItem) }
-                        HomePrefetchManager.prefetch(getApplication<Application>().applicationContext, forcePersonalization = true)
-                    }
-                }
+                trackPlay(nextItem)
                 maybeExtendLibraryQueueFromCurrentPosition()
                 if (localFile == null) {
                     startPlayedCacheTimer(nextItem, file)

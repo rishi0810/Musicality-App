@@ -39,6 +39,7 @@ fun ContentCard(
     cardWidth: Dp = 150.dp,
     thumbnailSize: Dp = 150.dp,
     onOverflowClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     sharedElementKey: String? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null
 ) {
@@ -52,9 +53,11 @@ fun ContentCard(
         modifier = modifier
             .width(cardWidth)
             .pressScale(interactionSource)
-            .hapticClickable(
+            .hapticCombinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
+                onLongClickLabel = "Add to playlist",
+                onLongClick = onLongClick,
                 onClick = onClick
             )
     ) {

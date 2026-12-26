@@ -121,10 +121,6 @@ object AppColors {
     val ScrimMedium = Color(0x99000000)
     val ScrimHeavy = Color(0xF2000000)
 
-    val ArtistCtaContainer = Color(0xFF07080B)
-    val ArtistCtaContainerVariant = Color(0xCC090A0D)
-    val ArtistCtaContent = Color(0xFFF6F7FB)
-    val ArtistCtaBorder: Color = Color.White.copy(alpha = 0.14f)
     val ArtistGradientBase = Color(0xFF0D0D0D)
 
     val PlayerTrack = Color(0xFF6A6A6A)

@@ -57,11 +57,11 @@ import com.proj.Musicality.cache.HomeDiskCache
 import com.proj.Musicality.config.AppConfig
 import com.proj.Musicality.config.CornerRadiusPreset
 import com.proj.Musicality.data.local.LibraryRepository
-import com.proj.Musicality.data.local.ListeningHistoryRepository
 import com.proj.Musicality.ui.components.HapticIconButton
 import com.proj.Musicality.ui.theme.AppShapes
 import com.proj.Musicality.ui.theme.AppSpacing
 import com.proj.Musicality.ui.theme.AppTypography
+import com.proj.Musicality.viewmodel.HomePrefetchManager
 import com.proj.Musicality.update.AppUpdateManager
 import kotlinx.coroutines.launch
 
@@ -207,13 +207,11 @@ fun SettingsScreen(
             var cleared by remember { mutableStateOf(false) }
             SettingsAction(
                 title = "Clear personalization data",
-                subtitle = if (cleared) "Cleared" else "Listening history, play counts, and recommendations",
+                subtitle = if (cleared) "Cleared" else "Listening history, play counts, skips, and recommendations",
                 icon = Icons.Rounded.DeleteSweep,
                 onClick = {
                     scope.launch {
-                        ListeningHistoryRepository.getInstance(context.applicationContext).clearAll()
-                        HomeDiskCache.invalidate(context)
-                        AppCache.browse.clear()
+                        HomePrefetchManager.clearPersonalization(context)
                         cleared = true
                         Toast.makeText(context, "Personalization data cleared", Toast.LENGTH_SHORT).show()
                     }

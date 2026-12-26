@@ -1,7 +1,5 @@
 package com.proj.Musicality.ui.player
 
-import android.content.Intent
-import android.widget.Toast
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.aspectRatio
@@ -31,7 +29,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,18 +45,17 @@ import com.proj.Musicality.ui.theme.LocalPlaybackBackdropPalette
 import com.proj.Musicality.data.model.HomeItem
 import com.proj.Musicality.data.model.HomeSection
 import com.proj.Musicality.data.model.MediaItem
-import com.proj.Musicality.data.model.QueueSource
 import com.proj.Musicality.data.model.RelatedFeed
 import com.proj.Musicality.data.model.RelatedArtist
 import com.proj.Musicality.data.model.RelatedState
-import com.proj.Musicality.data.local.LibraryRepository
 import com.proj.Musicality.ui.components.ContentCard
 import com.proj.Musicality.ui.components.SectionHeader
 import com.proj.Musicality.ui.components.SongListItem
 import com.proj.Musicality.ui.components.Thumbnail
 import com.proj.Musicality.ui.components.hapticClickable
+import com.proj.Musicality.ui.components.SongActionsSheet
+import com.proj.Musicality.ui.components.SongMenu
 import com.proj.Musicality.ui.theme.AppTypography
-import kotlinx.coroutines.launch
 
 @Composable
 fun RelatedContent(
@@ -71,14 +67,11 @@ fun RelatedContent(
     onPlaylistTap: (String, String, String?, String?) -> Unit,
     onDismiss: () -> Unit,
     nestedScrollConnection: NestedScrollConnection?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onPlayNext: ((MediaItem) -> Unit)? = null,
+    onAddToQueue: ((MediaItem) -> Unit)? = null
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val scope = rememberCoroutineScope()
-    val repository = remember(context.applicationContext) {
-        LibraryRepository.getInstance(context.applicationContext)
-    }
-    var selectedMenu by remember { mutableStateOf<QueueItemMenuModel?>(null) }
+    var selectedMenu by remember { mutableStateOf<SongMenu?>(null) }
 
     CompositionLocalProvider(LocalOverscrollFactory provides null) {
         when (state) {
@@ -100,7 +93,7 @@ fun RelatedContent(
                 onAlbumTap = onAlbumTap,
                 onPlaylistTap = onPlaylistTap,
                 onSongOverflow = { song ->
-                    selectedMenu = queueMenuModelFor(song.toMediaItem(), QueueSource.SINGLE)
+                    selectedMenu = SongMenu(song.toMediaItem())
                 },
                 nestedScrollConnection = nestedScrollConnection,
                 modifier = modifier
@@ -108,64 +101,20 @@ fun RelatedContent(
         }
     }
 
-    selectedMenu?.let { menu ->
-        QueueItemActionsSheet(
-            model = menu,
-            onDismiss = { selectedMenu = null },
-            onViewArtist = {
-                val artistId = menu.artistId ?: return@QueueItemActionsSheet
-                onDismiss()
-                onArtistTap(artistId, menu.artistName, menu.thumbnailUrl)
-                selectedMenu = null
-            },
-            onViewAlbum = {
-                val albumId = menu.albumId ?: return@QueueItemActionsSheet
-                onDismiss()
-                onAlbumTap(albumId, menu.albumName ?: menu.title, null)
-                selectedMenu = null
-            },
-            onShare = {
-                onDismiss()
-                runCatching {
-                    context.startActivity(
-                        Intent.createChooser(
-                            Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, menu.title)
-                                putExtra(Intent.EXTRA_TEXT, "${menu.title}\n${menu.shareUrl}")
-                            },
-                            "Share"
-                        )
-                    )
-                }
-                selectedMenu = null
-            },
-            onDownload = {
-                onDismiss()
-                scope.launch {
-                    val result = repository.download(
-                        MediaItem(
-                            videoId = menu.videoId,
-                            title = menu.title,
-                            artistName = menu.artistName,
-                            artistId = menu.artistId,
-                            albumName = menu.albumName,
-                            albumId = menu.albumId,
-                            thumbnailUrl = menu.thumbnailUrl,
-                            durationText = null,
-                            musicVideoType = menu.musicVideoType
-                        )
-                    )
-                    Toast.makeText(
-                        context,
-                        if (result.isSuccess) "Downloaded: ${menu.title}" else "Download failed: ${menu.title}",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-                selectedMenu = null
-            }
-        )
-    }
+    SongActionsSheet(
+        menu = selectedMenu,
+        onDismiss = { selectedMenu = null },
+        onPlayNext = onPlayNext,
+        onAddToQueue = onAddToQueue,
+        onViewArtist = {
+            onDismiss()
+            onArtistTap(it.artistId.orEmpty(), it.artistName, null)
+        },
+        onViewAlbum = {
+            onDismiss()
+            onAlbumTap(it.albumId.orEmpty(), it.albumName ?: it.title, null)
+        }
+    )
 }
 
 @Composable

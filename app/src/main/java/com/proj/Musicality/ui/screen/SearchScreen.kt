@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import android.view.inputmethod.InputMethodManager
-import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
@@ -40,15 +39,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Clear
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -93,8 +85,6 @@ import com.proj.Musicality.config.LocalCornerRadius
 import com.proj.Musicality.config.scaled
 import com.proj.Musicality.api.SearchType
 import com.proj.Musicality.data.local.LibraryRepository
-import com.proj.Musicality.data.local.MediaDownloadState
-import com.proj.Musicality.data.local.MediaLibraryState
 import com.proj.Musicality.data.model.AlbumResult
 import com.proj.Musicality.data.model.AllResult
 import com.proj.Musicality.data.model.ArtistResult
@@ -116,8 +106,9 @@ import com.proj.Musicality.ui.theme.LocalPlaybackBackdropPalette
 import com.proj.Musicality.ui.theme.readableContentColor
 import com.proj.Musicality.util.toCompactSongTitle
 import com.proj.Musicality.util.upscaleThumbnail
+import com.proj.Musicality.ui.components.SongActionsSheet
+import com.proj.Musicality.ui.components.SongMenu
 import com.proj.Musicality.viewmodel.SearchViewModel
-import kotlinx.coroutines.launch
 
 private data class SearchResultMenuModel(
     val typeLabel: String,
@@ -129,7 +120,6 @@ private data class SearchResultMenuModel(
     val albumName: String? = null,
     val albumId: String? = null,
     val shareUrl: String? = null,
-    val metadata: List<String> = emptyList(),
     val mediaItem: MediaItem? = null
 )
 
@@ -421,13 +411,7 @@ fun SearchScreen(
                                                     albumName = song.album,
                                                     albumId = song.albumId,
                                                     shareUrl = "https://music.youtube.com/watch?v=${song.videoId}",
-                                                    mediaItem = song.toMediaItem(),
-                                                    metadata = listOfNotNull(
-                                                        "Artist: ${song.artist}",
-                                                        song.album?.let { "Album: $it" },
-                                                        song.duration?.let { "Duration: $it" },
-                                                        song.plays?.let { "Plays: $it" }
-                                                    )
+                                                    mediaItem = song.toMediaItem()
                                                 )
                                             },
                                             onClick = {
@@ -465,12 +449,7 @@ fun SearchScreen(
                                                     artistName = video.artist,
                                                     artistId = video.artistId,
                                                     shareUrl = "https://music.youtube.com/watch?v=${video.videoId}",
-                                                    mediaItem = video.toMediaItem(),
-                                                    metadata = listOfNotNull(
-                                                        "Artist: ${video.artist}",
-                                                        video.views?.let { "Views: $it" },
-                                                        video.duration?.let { "Duration: $it" }
-                                                    )
+                                                    mediaItem = video.toMediaItem()
                                                 )
                                             },
                                             onClick = {
@@ -501,11 +480,7 @@ fun SearchScreen(
                                                     thumb = artist.thumb,
                                                     artistName = artist.name,
                                                     artistId = artist.artistId,
-                                                    shareUrl = "https://music.youtube.com/browse/${artist.artistId}",
-                                                    metadata = listOfNotNull(
-                                                        artist.subscribers?.let { "Subscribers: $it" },
-                                                        "Browse ID: ${artist.artistId}"
-                                                    )
+                                                    shareUrl = "https://music.youtube.com/browse/${artist.artistId}"
                                                 )
                                             },
                                             onClick = {
@@ -540,12 +515,7 @@ fun SearchScreen(
                                                     artistName = album.artist,
                                                     albumName = album.title,
                                                     albumId = album.albumId,
-                                                    shareUrl = "https://music.youtube.com/browse/${album.albumId}",
-                                                    metadata = listOfNotNull(
-                                                        "Artist: ${album.artist}",
-                                                        album.year?.let { "Year: $it" },
-                                                        "Browse ID: ${album.albumId}"
-                                                    )
+                                                    shareUrl = "https://music.youtube.com/browse/${album.albumId}"
                                                 )
                                             },
                                             onClick = { onAlbumTap(album.title, album.albumId, album.artist, album.thumb) }
@@ -572,12 +542,7 @@ fun SearchScreen(
                                                     subtitle = "${playlist.author}${playlist.countOrViews?.let { " • $it" } ?: ""}",
                                                     thumb = playlist.thumb,
                                                     artistName = playlist.author,
-                                                    shareUrl = "https://music.youtube.com/playlist?list=${playlist.playlistId}",
-                                                    metadata = listOfNotNull(
-                                                        "Author: ${playlist.author}",
-                                                        playlist.countOrViews?.let { "Count/Views: $it" },
-                                                        "Playlist ID: ${playlist.playlistId}"
-                                                    )
+                                                    shareUrl = "https://music.youtube.com/playlist?list=${playlist.playlistId}"
                                                 )
                                             },
                                             onClick = {
@@ -671,11 +636,6 @@ fun SearchScreen(
                                             albumId = item.albumId,
                                             shareUrl = suggestion.id?.takeIf { it.isNotBlank() }
                                                 ?.let { "https://music.youtube.com/watch?v=$it" },
-                                            metadata = listOfNotNull(
-                                                suggestion.artists?.firstOrNull()?.name?.let { "Artist: $it" },
-                                                suggestion.album?.name?.let { "Album: $it" },
-                                                suggestion.subtitle
-                                            ),
                                             mediaItem = item
                                         )
                                     },
@@ -794,32 +754,25 @@ fun SearchScreen(
         }
     }
 
-    selectedResultMenu?.let { menu ->
-        val likedVideoId = menu.mediaItem?.videoId
-        val mediaState by remember(likedVideoId) {
-            if (likedVideoId != null) repository.observeMediaState(likedVideoId)
-            else kotlinx.coroutines.flow.flowOf(MediaLibraryState())
-        }.collectAsStateWithLifecycle(initialValue = MediaLibraryState())
+    val resultMenu = selectedResultMenu
+    SongActionsSheet(
+        menu = resultMenu?.mediaItem?.let { item ->
+            SongMenu(
+                item = item,
+                subtitle = resultMenu.subtitle
+            )
+        },
+        onDismiss = { selectedResultMenu = null },
+        onPlayNext = onPlayNext,
+        onAddToQueue = onAddToQueue,
+        onViewArtist = { onArtistMenuTap(it.artistName, it.artistId.orEmpty(), null) },
+        onViewAlbum = { onAlbumMenuTap(it.albumName ?: it.title, it.albumId.orEmpty(), it.artistName, null) }
+    )
+
+    resultMenu?.takeIf { it.mediaItem == null }?.let { menu ->
         SearchResultActionsSheet(
             model = menu,
-            isLiked = mediaState.isLiked,
-            downloadState = menu.mediaItem?.videoId?.let { downloadStates[it] },
             onDismiss = { selectedResultMenu = null },
-            onToggleLike = {
-                val media = menu.mediaItem ?: return@SearchResultActionsSheet
-                scope.launch { repository.toggleLike(media) }
-                selectedResultMenu = null
-            },
-            onPlayNext = {
-                val media = menu.mediaItem ?: return@SearchResultActionsSheet
-                onPlayNext(media)
-                selectedResultMenu = null
-            },
-            onAddToQueue = {
-                val media = menu.mediaItem ?: return@SearchResultActionsSheet
-                onAddToQueue(media)
-                selectedResultMenu = null
-            },
             onViewArtist = {
                 val artistId = menu.artistId ?: return@SearchResultActionsSheet
                 onArtistMenuTap(menu.artistName ?: menu.title, artistId, null)
@@ -855,22 +808,6 @@ fun SearchScreen(
                     )
                 }
                 selectedResultMenu = null
-            },
-            onDownload = {
-                val media = menu.mediaItem
-                if (media == null) {
-                    Toast.makeText(context, "Download unavailable for this item", Toast.LENGTH_SHORT).show()
-                } else {
-                    scope.launch {
-                        val result = repository.download(media)
-                        Toast.makeText(
-                            context,
-                            if (result.isSuccess) "Downloaded: ${menu.title}" else "Download failed: ${menu.title}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        selectedResultMenu = null
-                    }
-                }
             }
         )
     }
@@ -913,11 +850,7 @@ private fun buildAllResultMenuModel(result: AllResult): SearchResultMenuModel {
         subtitle = result.subtitle,
         thumb = result.thumb,
         shareUrl = shareUrl,
-        mediaItem = mediaItem,
-        metadata = buildList {
-            if (result.type.isNotBlank()) add("Type: ${result.type}")
-            if (result.subtitle.isNotBlank()) add("Info: ${result.subtitle}")
-        }
+        mediaItem = mediaItem
     )
 }
 
@@ -960,20 +893,12 @@ private fun handleAllResultTap(
 @Composable
 private fun SearchResultActionsSheet(
     model: SearchResultMenuModel,
-    isLiked: Boolean,
-    downloadState: MediaDownloadState?,
     onDismiss: () -> Unit,
-    onToggleLike: () -> Unit,
-    onPlayNext: () -> Unit,
-    onAddToQueue: () -> Unit,
     onViewArtist: () -> Unit,
     onViewAlbum: () -> Unit,
-    onShare: () -> Unit,
-    onDownload: () -> Unit
+    onShare: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showMoreInfo by remember(model.shareUrl, model.title) { mutableStateOf(false) }
-    val hasPlayableMedia = model.mediaItem?.videoId?.isNotBlank() == true
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -984,134 +909,28 @@ private fun SearchResultActionsSheet(
         Column(modifier = Modifier.padding(bottom = 16.dp)) {
             SearchActionsSheetHeader(model = model)
             HorizontalDivider()
-            if (hasPlayableMedia) {
+            if (model.artistId != null) {
                 SearchActionItem(
-                    label = if (isLiked) "Remove from liked songs" else "Add to liked songs",
-                    supportingText = if (isLiked) "Take it out of your Liked songs" else "Save this track in Liked",
-                    icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    enabled = true,
-                    onClick = onToggleLike
-                )
-                SearchActionItem(
-                    label = "Play next",
-                    supportingText = "Play right after the current song",
-                    icon = Icons.Rounded.PlayArrow,
-                    enabled = true,
-                    onClick = onPlayNext
-                )
-                SearchActionItem(
-                    label = "Add to Queue",
-                    supportingText = "Append to the end of your queue",
-                    icon = Icons.Rounded.Add,
-                    enabled = true,
-                    onClick = onAddToQueue
+                    label = "View Artist",
+                    supportingText = model.artistName?.takeIf { it.isNotBlank() }?.let { "More from $it" },
+                    icon = Icons.Rounded.Person,
+                    onClick = onViewArtist
                 )
             }
-            SearchActionItem(
-                label = "View Artist",
-                supportingText = model.artistName?.takeIf { it.isNotBlank() }?.let { "More from $it" },
-                icon = Icons.Rounded.Person,
-                enabled = model.artistId != null,
-                onClick = onViewArtist,
-                leading = {
-                    val artistThumb = model.mediaItem?.thumbnailUrl?.takeIf { it.isNotBlank() }
-                    if (artistThumb != null) {
-                        AsyncImage(
-                            model = com.proj.Musicality.util.upscaleThumbnail(artistThumb),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Person,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                alpha = if (model.artistId != null) 1f else 0.5f
-                            )
-                        )
-                    }
-                }
-            )
-            SearchActionItem(
-                label = "View Album",
-                supportingText = model.mediaItem?.albumName?.takeIf { it.isNotBlank() } ?: "Open album",
-                icon = Icons.Rounded.Album,
-                enabled = model.albumId != null,
-                onClick = onViewAlbum,
-                leading = {
-                    val albumThumb = model.mediaItem?.thumbnailUrl?.takeIf { it.isNotBlank() }
-                        ?: model.thumb?.takeIf { it.isNotBlank() }
-                    if (albumThumb != null) {
-                        AsyncImage(
-                            model = com.proj.Musicality.util.upscaleThumbnail(albumThumb),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(AppShapes.thumbnailMedium())
-                                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Album,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                alpha = if (model.albumId != null) 1f else 0.5f
-                            )
-                        )
-                    }
-                }
-            )
+            if (model.albumId != null) {
+                SearchActionItem(
+                    label = "View Album",
+                    supportingText = model.albumName?.takeIf { it.isNotBlank() } ?: "Open album",
+                    icon = Icons.Rounded.Album,
+                    onClick = onViewAlbum
+                )
+            }
             SearchActionItem(
                 label = "Share",
-                supportingText = "Send a link to this song",
+                supportingText = "Send a link",
                 icon = Icons.Rounded.Share,
-                enabled = true,
                 onClick = onShare
             )
-            SearchActionItem(
-                label = when {
-                    downloadState?.isDownloading == true -> "Downloading ${(downloadState.progress * 100).toInt()}%"
-                    downloadState?.isDownloaded == true -> "Downloaded"
-                    else -> "Download"
-                },
-                supportingText = when {
-                    downloadState?.isDownloading == true -> "Saving for offline playback"
-                    downloadState?.isDownloaded == true -> "Saved for offline"
-                    else -> "Listen without a connection"
-                },
-                icon = Icons.Rounded.Download,
-                enabled = hasPlayableMedia && downloadState?.isDownloading != true,
-                onClick = onDownload
-            )
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-            ListItem(
-                headlineContent = { Text(text = "More Info") },
-                trailingContent = {
-                    Icon(
-                        imageVector = if (showMoreInfo) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (showMoreInfo) "Collapse more info" else "Expand more info"
-                    )
-                },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                modifier = Modifier.hapticClickable { showMoreInfo = !showMoreInfo }
-            )
-
-            if (showMoreInfo && model.metadata.isNotEmpty()) {
-                model.metadata.forEach { line ->
-                    Text(
-                        text = line,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp)
-                    )
-                }
-            }
         }
     }
 }
@@ -1120,8 +939,8 @@ private fun SearchResultActionsSheet(
 private fun SearchActionItem(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    enabled: Boolean,
     onClick: () -> Unit,
+    enabled: Boolean = true,
     supportingText: String? = null,
     leading: (@Composable () -> Unit)? = null
 ) {

@@ -2,8 +2,10 @@ package com.proj.Musicality.data.model
 
 import androidx.compose.runtime.Immutable
 import com.proj.Musicality.data.parser.primaryArtistName
+import kotlinx.serialization.Serializable
 
 @Immutable
+@Serializable
 data class MediaItem(
     val videoId: String,
     val title: String,

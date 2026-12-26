@@ -1,12 +1,9 @@
 package com.proj.Musicality.ui.screen
 
-import android.content.Intent
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -27,24 +24,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,11 +39,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -65,7 +48,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -89,12 +71,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.proj.Musicality.data.local.LibraryRepository
 import com.proj.Musicality.data.local.MediaDownloadState
-import com.proj.Musicality.data.local.MediaLibraryState
 import com.proj.Musicality.data.network.NetworkStatus
 import com.proj.Musicality.data.network.NetworkStatusMonitor
 import coil3.compose.AsyncImage
@@ -106,6 +87,7 @@ import com.proj.Musicality.data.model.MediaItem
 import com.proj.Musicality.data.model.PlaybackQueue
 import com.proj.Musicality.data.model.QueueSource
 import com.proj.Musicality.data.model.SectionLayout
+import com.proj.Musicality.ui.components.AddToCustomAlbumSheet
 import com.proj.Musicality.ui.components.ContentCard
 import com.proj.Musicality.ui.components.ErrorMessage
 import com.proj.Musicality.ui.components.HapticIconButton
@@ -117,9 +99,6 @@ import com.proj.Musicality.ui.components.Thumbnail
 import com.proj.Musicality.ui.components.hapticClickable
 import com.proj.Musicality.ui.components.hapticCombinedClickable
 import com.proj.Musicality.ui.components.pressScale
-import com.proj.Musicality.ui.components.rememberScrimGradient
-import com.proj.Musicality.ui.theme.AppColors
-import com.proj.Musicality.ui.theme.AppShapes
 import com.proj.Musicality.ui.theme.AppSpacing
 import com.proj.Musicality.ui.theme.AppTypography
 import com.proj.Musicality.ui.theme.LocalPlaybackUiPalette
@@ -130,19 +109,11 @@ import com.proj.Musicality.util.toCleanSongTitle
 import com.proj.Musicality.util.toCompactSongTitle
 import com.proj.Musicality.util.upscaleThumbnail
 import com.proj.Musicality.viewmodel.HomeViewModel
+import com.proj.Musicality.ui.components.SongActionsSheet
+import com.proj.Musicality.ui.components.SongMenu
+import androidx.compose.foundation.layout.heightIn
 import kotlinx.coroutines.launch
 
-private data class HomeSongMenuModel(
-    val title: String,
-    val subtitle: String?,
-    val mediaItem: MediaItem,
-    val artistName: String,
-    val artistId: String?,
-    val albumName: String?,
-    val albumId: String?,
-    val thumb: String?,
-    val shareUrl: String
-)
 
 @OptIn(
     ExperimentalMaterial3Api::class,
@@ -178,7 +149,18 @@ fun HomeScreen(
     val downloadStates by repository.downloadStates.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
-    var selectedSongMenu by remember { mutableStateOf<HomeSongMenuModel?>(null) }
+    var selectedSongMenu by remember { mutableStateOf<SongMenu?>(null) }
+    var playlistAddItems by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var cardLoadingSongs by remember { mutableStateOf<HomeItem.Card?>(null) }
+    val onItemLongPress: (HomeItem) -> Unit = { item ->
+        when (item) {
+            is HomeItem.Song -> selectedSongMenu = item.toMenuModel()
+            is HomeItem.Card ->
+                if (item.videoId != null) selectedSongMenu = SongMenu(item.toVideoMediaItem(), item.subtitle) else cardLoadingSongs = item
+            is HomeItem.PodcastEpisode -> playlistAddItems = listOf(item.toMediaItem())
+            is HomeItem.NavButton -> Unit
+        }
+    }
     val pullState = rememberPullToRefreshState()
     val listState = rememberLazyListState()
     val playbackUiPalette = LocalPlaybackUiPalette.current
@@ -289,6 +271,7 @@ fun HomeScreen(
                         animatedVisibilityScope = animatedVisibilityScope,
                         onSongTap = onSongTap,
                         onSongOverflowClick = { selectedSongMenu = it.toMenuModel() },
+                        onItemLongPress = onItemLongPress,
                         onVideoTap = onVideoTap,
                         onArtistTap = onArtistTap,
                         onAlbumTap = onAlbumTap,
@@ -320,6 +303,7 @@ fun HomeScreen(
                             animatedVisibilityScope = animatedVisibilityScope,
                             onSongTap = onSongTap,
                             onSongOverflowClick = { selectedSongMenu = it.toMenuModel() },
+                        onItemLongPress = onItemLongPress,
                             onVideoTap = onVideoTap,
                             onArtistTap = onArtistTap,
                             onAlbumTap = onAlbumTap,
@@ -352,72 +336,35 @@ fun HomeScreen(
         }
     }
 
-    selectedSongMenu?.let { menu ->
-        val mediaState by remember(menu.mediaItem.videoId) {
-            repository.observeMediaState(menu.mediaItem.videoId)
-        }.collectAsStateWithLifecycle(initialValue = MediaLibraryState())
-        HomeSongActionsSheet(
-            model = menu,
-            isLiked = mediaState.isLiked,
-            downloadState = downloadStates[menu.mediaItem.videoId],
-            onDismiss = { selectedSongMenu = null },
-            onToggleLike = {
-                scope.launch { repository.toggleLike(menu.mediaItem) }
-                selectedSongMenu = null
-            },
-            onPlayNext = {
-                onPlayNext(menu.mediaItem)
-                selectedSongMenu = null
-            },
-            onAddToQueue = {
-                onAddToQueue(menu.mediaItem)
-                selectedSongMenu = null
-            },
-            onViewArtist = {
-                val artistId = menu.artistId ?: return@HomeSongActionsSheet
-                onArtistTap(menu.artistName, artistId, menu.thumb)
-                selectedSongMenu = null
-            },
-            onViewAlbum = {
-                val albumId = menu.albumId ?: return@HomeSongActionsSheet
-                onAlbumTap(menu.albumName ?: menu.title, albumId, menu.artistName, menu.thumb)
-                selectedSongMenu = null
-            },
-            onShare = {
-                val shareText = buildString {
-                    append(menu.title)
-                    if (!menu.subtitle.isNullOrBlank()) {
-                        append("\n")
-                        append(menu.subtitle)
-                    }
-                    append("\n")
-                    append(menu.shareUrl)
-                }
-                runCatching {
-                    context.startActivity(
-                        Intent.createChooser(
-                            Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, menu.title)
-                                putExtra(Intent.EXTRA_TEXT, shareText)
-                            },
-                            "Share"
-                        )
-                    )
-                }
-                selectedSongMenu = null
-            },
-            onDownload = {
-                scope.launch {
-                    val result = repository.download(menu.mediaItem)
-                    Toast.makeText(
-                        context,
-                        if (result.isSuccess) "Downloaded: ${menu.title}" else "Download failed: ${menu.title}",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    selectedSongMenu = null
-                }
+    SongActionsSheet(
+        menu = selectedSongMenu,
+        onDismiss = { selectedSongMenu = null },
+        onPlayNext = onPlayNext,
+        onAddToQueue = onAddToQueue,
+        onViewArtist = { onArtistTap(it.artistName, it.artistId.orEmpty(), null) },
+        onViewAlbum = { onAlbumTap(it.albumName ?: it.title, it.albumId.orEmpty(), it.artistName, it.thumbnailUrl) }
+    )
+
+    cardLoadingSongs?.let { card ->
+        LaunchedEffect(card) {
+            val songs = viewModel.loadCardSongs(card)
+            cardLoadingSongs = null
+            if (songs.isEmpty()) {
+                Toast.makeText(context, "Couldn't load songs from ${card.title}", Toast.LENGTH_SHORT).show()
+            } else {
+                playlistAddItems = songs
             }
+        }
+        Dialog(onDismissRequest = { cardLoadingSongs = null }) {
+            LoadingIndicator(modifier = Modifier.size(56.dp), color = refreshContainerColor)
+        }
+    }
+
+    playlistAddItems?.let { items ->
+        AddToCustomAlbumSheet(
+            selectedItems = items,
+            repository = repository,
+            onDismiss = { playlistAddItems = null }
         )
     }
 }
@@ -448,6 +395,7 @@ private fun HomeSectionShelf(
     animatedVisibilityScope: AnimatedVisibilityScope,
     onSongTap: (MediaItem, PlaybackQueue) -> Unit,
     onSongOverflowClick: (HomeItem.Song) -> Unit,
+    onItemLongPress: (HomeItem) -> Unit,
     onVideoTap: (MediaItem) -> Unit,
     onArtistTap: (String, String, String?) -> Unit,
     onAlbumTap: (String, String, String?, String?) -> Unit,
@@ -474,23 +422,6 @@ private fun HomeSectionShelf(
     Column(modifier = Modifier.fillMaxWidth()) {
         // Dispatch on layout hints for personalized sections
         when (section.layoutHint) {
-            SectionLayout.HERO_CARD -> {
-                HeroContinuePlaying(
-                    section = section,
-                    onSongTap = onSongTap
-                )
-                Spacer(Modifier.height(AppSpacing.SectionGap))
-                return@Column
-            }
-            SectionLayout.HERO_WITH_TOP_PICKS -> {
-                HeroContinuePlayingWithTopPicks(
-                    section = section,
-                    onSongTap = onSongTap,
-                    onSongOverflowClick = onSongOverflowClick
-                )
-                Spacer(Modifier.height(AppSpacing.SectionGap))
-                return@Column
-            }
             SectionLayout.ALBUM_CAROUSEL -> {
                 if (section.title.isNotBlank()) {
                     SectionHeader(
@@ -500,7 +431,8 @@ private fun HomeSectionShelf(
                 }
                 AlbumCarousel(
                     section = section,
-                    onAlbumTap = onAlbumTap
+                    onAlbumTap = onAlbumTap,
+                    onCardLongPress = onItemLongPress
                 )
                 Spacer(Modifier.height(AppSpacing.SectionGap))
                 return@Column
@@ -686,6 +618,7 @@ private fun HomeSectionShelf(
                                 cardWidth = 220.dp,
                                 thumbnailSize = 220.dp,
                                 onOverflowClick = null,
+                                onLongClick = { onItemLongPress(card) }.takeIf { card.hasSongs() },
                                 onClick = { if (card.videoId != null) onVideoTap(card.toVideoMediaItem()) }
                             )
                         }
@@ -754,6 +687,7 @@ private fun HomeSectionShelf(
                             thumbnailUrl = item.thumbnailUrl,
                             sharedElementKey = item.sharedElementKey(),
                             animatedVisibilityScope = animatedVisibilityScope,
+                            onLongClick = { onItemLongPress(item) }.takeIf { item.hasSongs() },
                             onClick = {
                                 when {
                                     item.videoId != null -> onVideoTap(item.toVideoMediaItem())
@@ -794,6 +728,7 @@ private fun HomeSectionShelf(
                     is HomeItem.PodcastEpisode -> {
                         PodcastEpisodeCard(
                             episode = item,
+                            onLongPress = { onItemLongPress(item) },
                             onClick = {
                                 onVideoTap(item.toMediaItem())
                             }
@@ -865,6 +800,8 @@ private fun SongCarousel(
     }
 }
 
+private val FeaturedArtworkWidth = 132.dp
+
 @Composable
 private fun SongFeaturedMix(
     section: HomeSection,
@@ -883,12 +820,8 @@ private fun SongFeaturedMix(
         animateTransitions = false
     )
 
-    val cardBase = lerp(Color(0xFF1A1A1A), featuredPalette.middle, 0.18f)
-    val accent = featuredPalette.accent
-    val titleColor = Color.White
-    val bodyColor = Color.White.copy(alpha = 0.62f)
-    val borderColor = Color.White.copy(alpha = 0.08f)
-    val overflowBg = Color.White.copy(alpha = 0.08f)
+    // The artwork fades into its own color; darkened so white text reads on any cover.
+    val cardColor = lerp(featuredPalette.top, Color.Black, 0.42f)
     val haptics = LocalHapticFeedback.current
     val cardInteraction = remember { MutableInteractionSource() }
 
@@ -911,12 +844,8 @@ private fun SongFeaturedMix(
                 .padding(horizontal = 16.dp)
                 .fillMaxWidth()
                 .pressScale(cardInteraction)
-                .clip(RoundedCornerShape(8.dp.scaled(radiusPreset)))
-                .background(cardBase)
-                .border(
-                    BorderStroke(1.dp, borderColor),
-                    RoundedCornerShape(8.dp.scaled(radiusPreset))
-                )
+                .clip(RoundedCornerShape(16.dp.scaled(radiusPreset)))
+                .background(cardColor)
                 .hapticCombinedClickable(
                     interactionSource = cardInteraction,
                     indication = null,
@@ -927,27 +856,50 @@ private fun SongFeaturedMix(
                     }
                 )
         ) {
+            // Fills the card's height, which grows with the text at large font sizes.
+            Box(modifier = Modifier.matchParentSize()) {
+                Box(
+                    modifier = Modifier
+                        .width(FeaturedArtworkWidth)
+                        .fillMaxHeight()
+                ) {
+                    AsyncImage(
+                        model = upscaleThumbnail(featured.thumbnailUrl, 720),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    0.55f to Color.Transparent,
+                                    1f to cardColor
+                                )
+                            )
+                    )
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
+                    .heightIn(min = FeaturedArtworkWidth)
+                    .padding(start = FeaturedArtworkWidth + 4.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Thumbnail(
-                    url = featured.thumbnailUrl,
-                    size = 84.dp,
-                    cornerRadius = 8.dp
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 16.dp)
+                ) {
                     Text(
-                        text = featured.title,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = titleColor,
+                        text = featured.title.toCompactSongTitle(),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 21.sp
+                        overflow = TextOverflow.Ellipsis
                     )
                     val meta = listOfNotNull(
                         featured.artistName.takeIf { it.isNotBlank() },
@@ -957,44 +909,38 @@ private fun SongFeaturedMix(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = meta,
-                            fontSize = 13.sp,
-                            color = bodyColor,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.72f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                Spacer(Modifier.width(10.dp))
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(overflowBg)
-                        .hapticClickable(onClick = { onSongOverflowClick(featured) }),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "More actions for ${featured.title}",
-                        tint = bodyColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(accent)
-                        .hapticClickable(onClick = { playTapped() }),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Play ${featured.title}",
-                        tint = featuredPalette.onAccent,
-                        modifier = Modifier.size(26.dp)
-                    )
+                Spacer(Modifier.width(4.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    HapticIconButton(onClick = { onSongOverflowClick(featured) }) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "More actions for ${featured.title}",
+                            tint = Color.White.copy(alpha = 0.72f)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .hapticClickable(onClick = { playTapped() }),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Play ${featured.title}",
+                            tint = Color.Black,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1032,273 +978,6 @@ private fun SongFeaturedMix(
             }
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun HomeSongActionsSheet(
-    model: HomeSongMenuModel,
-    isLiked: Boolean,
-    downloadState: MediaDownloadState?,
-    onDismiss: () -> Unit,
-    onToggleLike: () -> Unit,
-    onPlayNext: () -> Unit,
-    onAddToQueue: () -> Unit,
-    onViewArtist: () -> Unit,
-    onViewAlbum: () -> Unit,
-    onShare: () -> Unit,
-    onDownload: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showMoreInfo by remember(model.shareUrl, model.title) { mutableStateOf(false) }
-    val infoLines = remember(model) {
-        listOfNotNull(
-            "Title: ${model.title}",
-            model.subtitle?.takeIf { it.isNotBlank() }?.let { "Info: $it" },
-            model.artistName.takeIf { it.isNotBlank() }?.let { "Artist: $it" },
-            model.albumName?.takeIf { it.isNotBlank() }?.let { "Album: $it" },
-            model.mediaItem.durationText?.takeIf { it.isNotBlank() }?.let { "Duration: $it" },
-            "Video ID: ${model.mediaItem.videoId}"
-        )
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = AppShapes.bottomSheet(),
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        Column(modifier = Modifier.padding(bottom = 16.dp)) {
-            HomeSongMenuHeader(model = model)
-            HorizontalDivider()
-            HomeSongActionItem(
-                label = if (isLiked) "Remove from liked songs" else "Add to liked songs",
-                supportingText = if (isLiked) "Take it out of your Liked songs" else "Save this track in Liked",
-                icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                onClick = onToggleLike
-            )
-            HomeSongActionItem(
-                label = "Play next",
-                supportingText = "Play right after the current song",
-                icon = Icons.Rounded.PlayArrow,
-                onClick = onPlayNext
-            )
-            HomeSongActionItem(
-                label = "Add to Queue",
-                supportingText = "Append to the end of your queue",
-                icon = Icons.Rounded.Add,
-                onClick = onAddToQueue
-            )
-            if (model.artistId != null) {
-                HomeSongActionItem(
-                    label = "View Artist",
-                    supportingText = "More from ${model.artistName}",
-                    icon = Icons.Rounded.Person,
-                    leading = {
-                        val artistThumb = model.mediaItem.thumbnailUrl
-                        if (!artistThumb.isNullOrBlank()) {
-                            AsyncImage(
-                                model = upscaleThumbnail(artistThumb),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Person,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    },
-                    onClick = onViewArtist
-                )
-            }
-            if (model.albumId != null) {
-                HomeSongActionItem(
-                    label = "View Album",
-                    supportingText = model.mediaItem.albumName ?: "Open album",
-                    icon = Icons.Rounded.Album,
-                    leading = {
-                        val albumThumb = model.mediaItem.thumbnailUrl
-                        if (!albumThumb.isNullOrBlank()) {
-                            AsyncImage(
-                                model = upscaleThumbnail(albumThumb),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Album,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    },
-                    onClick = onViewAlbum
-                )
-            }
-            HomeSongActionItem(
-                label = "Share",
-                supportingText = "Send a link to this song",
-                icon = Icons.Rounded.Share,
-                onClick = onShare
-            )
-            HomeSongActionItem(
-                label = when {
-                    downloadState?.isDownloading == true -> "Downloading ${(downloadState.progress * 100).toInt()}%"
-                    downloadState?.isDownloaded == true -> "Downloaded"
-                    else -> "Download"
-                },
-                supportingText = when {
-                    downloadState?.isDownloading == true -> "${(downloadState.progress * 100).toInt()}% complete"
-                    downloadState?.isDownloaded == true -> "Saved for offline"
-                    else -> "Listen without a connection"
-                },
-                icon = Icons.Rounded.Download,
-                onClick = onDownload,
-                enabled = downloadState?.isDownloading != true
-            )
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-            ListItem(
-                headlineContent = { Text(text = "More Info") },
-                trailingContent = {
-                    Icon(
-                        imageVector = if (showMoreInfo) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (showMoreInfo) "Collapse more info" else "Expand more info"
-                    )
-                },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                modifier = Modifier.clickable { showMoreInfo = !showMoreInfo }
-            )
-
-            if (showMoreInfo && infoLines.isNotEmpty()) {
-                infoLines.forEach { line ->
-                    Text(
-                        text = line,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeSongMenuHeader(model: HomeSongMenuModel) {
-    val thumbUrl = remember(model.mediaItem.thumbnailUrl) {
-        upscaleThumbnail(model.mediaItem.thumbnailUrl)
-    }
-    val subtitle = remember(model.artistName, model.albumName) {
-        listOfNotNull(
-            model.artistName.takeIf { it.isNotBlank() },
-            model.albumName?.takeIf { it.isNotBlank() }
-        ).joinToString(" • ")
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (!thumbUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = thumbUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(60.dp)
-                    .clip(AppShapes.thumbnailLarge())
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(60.dp)
-                    .clip(AppShapes.thumbnailLarge())
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            )
-        }
-        Spacer(Modifier.width(16.dp))
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = model.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (subtitle.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeSongActionItem(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-    supportingText: String? = null,
-    leading: (@Composable () -> Unit)? = null
-) {
-    val alpha = if (enabled) 1f else 0.5f
-    ListItem(
-        headlineContent = {
-            Text(
-                text = label,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)
-            )
-        },
-        supportingContent = supportingText?.takeIf { it.isNotBlank() }?.let {
-            {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        },
-        leadingContent = {
-            if (leading != null) {
-                leading()
-            } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)
-                )
-            }
-        },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier
-            .fillMaxWidth()
-            .hapticClickable(enabled = enabled, onClick = onClick)
-    )
 }
 
 @Composable
@@ -1415,12 +1094,13 @@ private fun HomeNavButton(item: HomeItem.NavButton) {
 @Composable
 private fun PodcastEpisodeCard(
     episode: HomeItem.PodcastEpisode,
+    onLongPress: () -> Unit,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .width(300.dp)
-            .hapticClickable(onClick = onClick)
+            .hapticCombinedClickable(onLongClick = onLongPress, onClick = onClick)
     ) {
         Box(
             modifier = Modifier
@@ -1466,157 +1146,8 @@ private fun PodcastEpisodeCard(
     }
 }
 
-@Composable
-private fun HeroContinuePlaying(
-    section: HomeSection,
-    onSongTap: (MediaItem, PlaybackQueue) -> Unit
-) {
-    val radiusPreset = LocalCornerRadius.current
-    val song = section.items.firstOrNull() as? HomeItem.Song ?: return
-    val mediaItem = remember(song) { song.toMediaItem() }
-    val bottomScrim = rememberScrimGradient()
-    val queueItems = remember(section.items) {
-        section.items.filterIsInstance<HomeItem.Song>().map { it.toMediaItem() }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .height(200.dp)
-            .clip(RoundedCornerShape(16.dp.scaled(radiusPreset)))
-            .hapticClickable(onClick = {
-                onSongTap(
-                    mediaItem,
-                    buildHomeSectionQueue(
-                        section = section,
-                        tappedItem = mediaItem,
-                        queueItems = queueItems,
-                        currentIndex = queueItems.indexOfFirst { it.videoId == mediaItem.videoId }
-                    )
-                )
-            })
-    ) {
-        AsyncImage(
-            model = upscaleThumbnail(song.thumbnailUrl, 1080),
-            contentDescription = song.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-        // Subtle full-card dim to reduce image noise
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(AppColors.ScrimLight)
-        )
-        // Strong gradient scrim — bottom area
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(120.dp)
-                .align(Alignment.BottomCenter)
-                .background(bottomScrim)
-        )
-
-        // Bottom-left text
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth(0.8f)
-                .padding(16.dp)
-        ) {
-            Text(
-                text = "Continue Playing",
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.8f)
-            )
-            Text(
-                text = song.title.toCompactSongTitle(),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (song.artistName.isNotBlank()) {
-                Text(
-                    text = song.artistName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.7f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        // Bottom-right play icon
-        Icon(
-            imageVector = Icons.Rounded.PlayArrow,
-            contentDescription = "Play",
-            tint = Color.White,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .size(36.dp)
-        )
-    }
-}
-
-@Composable
-private fun HeroContinuePlayingWithTopPicks(
-    section: HomeSection,
-    onSongTap: (MediaItem, PlaybackQueue) -> Unit,
-    onSongOverflowClick: (HomeItem.Song) -> Unit
-) {
-    val queueItems = remember(section.items) {
-        section.items.filterIsInstance<HomeItem.Song>().map { it.toMediaItem() }
-    }
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        HeroContinuePlaying(section = section, onSongTap = onSongTap)
-
-        val topPicks = remember(section.items) {
-            section.items
-                .drop(1)
-                .filterIsInstance<HomeItem.Song>()
-                .take(3)
-        }
-
-        if (topPicks.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                topPicks.forEach { song ->
-                    CompactSongCard(
-                        song = song,
-                        onClick = {
-                            val mediaItem = song.toMediaItem()
-                            val index = queueItems.indexOfFirst { it.videoId == mediaItem.videoId }
-                            onSongTap(
-                                mediaItem,
-                                buildHomeSectionQueue(
-                                    section = section,
-                                    tappedItem = mediaItem,
-                                    queueItems = queueItems,
-                                    currentIndex = index
-                                )
-                            )
-                        },
-                        onLongPress = { onSongOverflowClick(song) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-    }
-}
-
 private val sectionTitlePrefixRegex = Regex(
-    """^(Similar to|Continue Playing)\s+""",
+    """^(Similar to)\s+""",
     RegexOption.IGNORE_CASE
 )
 
@@ -1629,8 +1160,7 @@ private fun cleanSectionTitle(title: String): String {
 }
 
 private fun HomeSection.usesUpNextSeedQueue(): Boolean {
-    return title.startsWith("Continue Playing", ignoreCase = true) ||
-        title.startsWith("Similar to", ignoreCase = true)
+    return title.startsWith("Similar to", ignoreCase = true)
 }
 
 private fun buildHomeSectionQueue(
@@ -1721,7 +1251,8 @@ private fun CompactSongCard(
 @Composable
 private fun AlbumCarousel(
     section: HomeSection,
-    onAlbumTap: (String, String, String?, String?) -> Unit
+    onAlbumTap: (String, String, String?, String?) -> Unit,
+    onCardLongPress: (HomeItem) -> Unit
 ) {
     val albumCards = remember(section.items) {
         section.items.filterIsInstance<HomeItem.Card>()
@@ -1742,6 +1273,7 @@ private fun AlbumCarousel(
                 thumbnailUrl = card.thumbnailUrl,
                 cardWidth = 170.dp,
                 thumbnailSize = 170.dp,
+                onLongClick = { onCardLongPress(card) }.takeIf { card.hasSongs() },
                 onClick = {
                     if (card.id != null) {
                         onAlbumTap(
@@ -1779,25 +1311,7 @@ private fun HomeItem.Song.toMediaItem(): MediaItem {
     )
 }
 
-private fun HomeItem.Song.toMenuModel(): HomeSongMenuModel {
-    val subtitle = listOfNotNull(
-        artistName.takeIf { it.isNotBlank() },
-        albumName?.takeIf { it.isNotBlank() },
-        plays?.takeIf { it.isNotBlank() }
-    ).joinToString(" • ").ifBlank { null }
-
-    return HomeSongMenuModel(
-        title = title,
-        subtitle = subtitle,
-        mediaItem = toMediaItem(),
-        artistName = artistName,
-        artistId = artistId,
-        albumName = albumName,
-        albumId = albumId,
-        thumb = thumbnailUrl,
-        shareUrl = "https://music.youtube.com/watch?v=$videoId"
-    )
-}
+private fun HomeItem.Song.toMenuModel() = SongMenu(toMediaItem())
 
 private fun HomeItem.Card.toVideoMediaItem(): MediaItem {
     return MediaItem(
@@ -1812,6 +1326,11 @@ private fun HomeItem.Card.toVideoMediaItem(): MediaItem {
         musicVideoType = musicVideoType ?: "MUSIC_VIDEO_TYPE_OMV"
     )
 }
+
+/** Artist and channel cards have no song list to add to a playlist. */
+private fun HomeItem.Card.hasSongs(): Boolean =
+    videoId != null ||
+        (id != null && (pageType == "MUSIC_PAGE_TYPE_PLAYLIST" || pageType == "MUSIC_PAGE_TYPE_ALBUM"))
 
 private fun HomeItem.PodcastEpisode.toMediaItem(): MediaItem {
     return MediaItem(

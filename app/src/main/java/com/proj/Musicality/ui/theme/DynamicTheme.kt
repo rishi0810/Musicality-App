@@ -288,13 +288,6 @@ private fun buildMediaBackdropPalette(
     val sortedSwatches = swatches
         .sortedByDescending { scoreSwatch(it, maxPopulation) }
 
-    val scoredDominantSeed = sortedSwatches
-        .firstOrNull()
-        ?.let { Color(it.rgb) }
-
-    // For color art, fall back to Palette's specialized vibrant targets when our
-    // population-weighted score lands on a desaturated swatch — covers with a
-    // huge muted backdrop and a small vivid logo were previously losing the logo.
     val vibrantFallbackSeed = if (!isAchromatic) {
         (palette.vibrantSwatch
             ?: palette.darkVibrantSwatch
@@ -302,14 +295,7 @@ private fun buildMediaBackdropPalette(
             ?.let { Color(it.rgb) }
     } else null
 
-    val dominantSeed = when {
-        scoredDominantSeed == null -> vibrantFallbackSeed
-        vibrantFallbackSeed != null &&
-            saturationOf(scoredDominantSeed) < 0.20f &&
-            saturationOf(vibrantFallbackSeed) > saturationOf(scoredDominantSeed) + 0.12f ->
-            vibrantFallbackSeed
-        else -> scoredDominantSeed
-    }
+    val dominantSeed = dominantFamilyColor(swatches)
 
     val dominantMinSaturation = if (isAchromatic) 0.06f else 0.22f
     val dominantTargetLightness = if (isAchromatic) 0.28f else 0.38f
@@ -414,6 +400,27 @@ internal fun defaultMediaBackdropPalette(surface: Color): MediaBackdropPalette {
         body = title.copy(alpha = 0.74f),
         outline = title.copy(alpha = 0.16f)
     )
+}
+
+/**
+ * The color most of the artwork has, blended from every shade of its strongest hue. Picking one
+ * swatch instead let a vivid detail, such as a guitar in a mostly grey photo, color the whole page.
+ */
+private fun dominantFamilyColor(swatches: List<Palette.Swatch>): Color? {
+    fun weight(swatch: Palette.Swatch): Float {
+        val color = Color(swatch.rgb)
+        val chroma = maxOf(color.red, color.green, color.blue) - minOf(color.red, color.green, color.blue)
+        return swatch.population * (0.15f + chroma)
+    }
+
+    val family = swatches
+        .map { center -> swatches.filter { hueDistance(Color(it.rgb), Color(center.rgb)) <= 20f } }
+        .maxByOrNull { family -> family.sumOf { weight(it).toDouble() } }
+        ?: return null
+    val total = family.sumOf { weight(it).toDouble() }.toFloat()
+    fun blend(channel: (Color) -> Float): Float =
+        (family.sumOf { (channel(Color(it.rgb)) * weight(it)).toDouble() }.toFloat() / total).coerceIn(0f, 1f)
+    return Color(red = blend { it.red }, green = blend { it.green }, blue = blend { it.blue })
 }
 
 private fun scoreSwatch(

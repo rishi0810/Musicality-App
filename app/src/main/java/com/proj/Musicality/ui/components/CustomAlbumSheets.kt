@@ -244,7 +244,7 @@ fun AddToCustomAlbumSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Add to album", style = MaterialTheme.typography.headlineSmall)
             Text(if (items.size == 1) items.first().title else "${items.size} songs selected", style = MaterialTheme.typography.bodyMedium, maxLines = 2)
-            if (snapshot.customAlbums.isEmpty()) Text("Create an album to save this song.")
+            if (snapshot.customAlbums.isEmpty()) Text("Create an album to save ${if (items.size == 1) "this song" else "these songs"}.")
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 items(snapshot.customAlbums, key = { it.id }) { album ->
                     val alreadyAdded = album.id in membership

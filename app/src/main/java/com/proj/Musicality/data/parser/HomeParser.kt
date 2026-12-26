@@ -28,14 +28,17 @@ object HomeParser {
      * Parse a continuation page.
      * Pass the [HomeFeed.continuation] token from the previous call as the
      * `ctoken` / `continuation` query parameter to the browse endpoint.
+     *
+     * Returns null when the server rejected the token (e.g. the visitor ID has
+     * never loaded a first page); it then answers with a regular first page instead of an error.
      */
-    fun extractContinuation(jsonResponse: String): HomeFeed {
+    fun extractContinuation(jsonResponse: String): HomeFeed? {
         val response = JsonParser.instance.decodeFromString<HomeContinuationResponse>(jsonResponse)
-        val sectionList = response.continuationContents?.sectionListContinuation
+        val sectionList = response.continuationContents?.sectionListContinuation ?: return null
 
         return HomeFeed(
-            sections = parseSections(sectionList?.contents ?: emptyList()),
-            continuation = sectionList?.continuations?.firstOrNull()
+            sections = parseSections(sectionList.contents ?: emptyList()),
+            continuation = sectionList.continuations?.firstOrNull()
                 ?.nextContinuationData?.continuation
         )
     }
